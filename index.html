@@ -5670,12 +5670,14 @@ window.storage = {
         <div class="bk-chip ${svcView==='aktif'?'active':''}" data-view="aktif">Sedang berjalan</div>
         <div class="bk-chip ${svcView==='tagihan'?'active':''}" data-view="tagihan">Tagihan${unpaidCount ? ` (${unpaidCount})` : ''}</div>
         <div class="bk-chip ${svcView==='riwayat'?'active':''}" data-view="riwayat">Riwayat service</div>
+        <div class="bk-chip ${svcView==='crosscek'?'active':''}" data-view="crosscek">Crosscek Sheet</div>
       </div>
-      <div id="bk-svc-view-slot">${svcView === 'aktif' ? renderServiceAktifHtml() : svcView === 'tagihan' ? renderServiceTagihanHtml() : renderServiceRiwayatHtml()}</div>
+      <div id="bk-svc-view-slot">${svcView === 'aktif' ? renderServiceAktifHtml() : svcView === 'tagihan' ? renderServiceTagihanHtml() : svcView === 'crosscek' ? crossHtml() : renderServiceRiwayatHtml()}</div>
     `;
     bodyEl.querySelectorAll('.bk-filter [data-view]').forEach(c => c.addEventListener('click', () => { svcView = c.dataset.view; selectedSvcIds.clear(); renderService(); }));
     if (svcView === 'aktif') wireServiceAktifEvents();
     else if (svcView === 'tagihan') wireServiceTagihanEvents();
+    else if (svcView === 'crosscek') wireCrossEvents();
     else wireServiceRiwayatEvents();
   }
 
@@ -5780,6 +5782,202 @@ window.storage = {
     const done = services.filter(s => s.status === 'diambil');
     const set = new Set(done.map(s => svcMonthKey(svcCompletedAt(s))));
     return Array.from(set).sort().reverse();
+  }
+
+  // ---------- CROSSCEK SERVICE: cocokkan file sheet (PDF/Excel) dengan data service di aplikasi ----------
+  let crossState = { rows: null, fileName: '', filter: 'semua', busy: false, err: '' };
+  const crossPhone = v => { let t = String(v == null ? '' : v).replace(/\D/g, ''); if (t.startsWith('62')) t = t.slice(2); return t.replace(/^0+/, ''); };
+  const crossName = v => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const crossNum = v => {
+    if (typeof v === 'number') return Math.round(v);
+    const s = String(v == null ? '' : v); if (!/\d/.test(s)) return 0;
+    return (/^\s*-|\(\s*Rp|-\s*Rp/i.test(s) ? -1 : 1) * (parseInt(s.replace(/[^\d]/g, ''), 10) || 0);
+  };
+  function crossDate(v) { // -> 'YYYY-MM-DD' atau ''
+    if (v == null || v === '') return '';
+    if (typeof v === 'number') { const d = new Date(Math.round((v - 25569) * 86400 * 1000)); return d.toISOString().slice(0, 10); }
+    if (v instanceof Date) return v.toISOString().slice(0, 10);
+    const m = String(v).match(/(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})/); if (!m) return '';
+    let y = +m[3]; if (y < 100) y += 2000;
+    return y + '-' + String(+m[2]).padStart(2, '0') + '-' + String(+m[1]).padStart(2, '0');
+  }
+  function crossParseExcel(buf) {
+    const wb = XLSX.read(buf, { type: 'array', cellDates: false });
+    const out = [];
+    wb.SheetNames.forEach(sn => {
+      const aoa = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' });
+      let hi = aoa.findIndex(r => r.some(c => /^harga$/i.test(String(c).trim())) && r.some(c => /^laba$/i.test(String(c).trim())));
+      while (hi >= 0 && hi < aoa.length) {
+        const hdr = aoa[hi].map(c => String(c).toLowerCase().replace(/\s+/g, ' ').trim());
+        const col = f => hdr.findIndex(f);
+        const cNama = col(h => h === 'nama'), cTel = col(h => /telp|hp|phone/.test(h)), cBayar = col(h => /pembayar/.test(h)), cNota = col(h => /nota/.test(h)),
+              cHarga = col(h => h === 'harga'), cSp = col(h => /sparepart/.test(h)), cLaba = col(h => h === 'laba'), cKet = col(h => /ket|jenis/.test(h));
+        for (let i = hi + 1; i < aoa.length; i++) {
+          const r = aoa[i];
+          if (r.some(c => /^harga$/i.test(String(c).trim())) && r.some(c => /^laba$/i.test(String(c).trim()))) { hi = i; break; }
+          const harga = cHarga >= 0 ? crossNum(r[cHarga]) : 0, laba = cLaba >= 0 ? crossNum(r[cLaba]) : 0;
+          const nama = cNama >= 0 ? String(r[cNama] || '').trim() : '';
+          const tgl = crossDate(cBayar >= 0 && r[cBayar] !== '' ? r[cBayar] : (cNota >= 0 ? r[cNota] : ''));
+          if (!nama || !tgl || (!harga && !laba)) { if (i === aoa.length - 1) hi = -1; continue; }
+          out.push({ nama, phone: crossPhone(cTel >= 0 ? r[cTel] : ''), tgl, harga, spare: cSp >= 0 ? crossNum(r[cSp]) : 0, laba, ket: cKet >= 0 ? String(r[cKet] || '') : '' });
+          if (i === aoa.length - 1) hi = -1;
+        }
+        if (hi === aoa.length - 1 || hi < 0) break;
+        if (!aoa.slice(hi + 1).some(r => r.some(c => /^harga$/i.test(String(c).trim())))) break;
+      }
+    });
+    return out;
+  }
+  async function crossLoadPdfJs() {
+    if (window.pdfjsLib) return window.pdfjsLib;
+    await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'; s.onload = res; s.onerror = () => rej(new Error('Modul PDF gagal dimuat (cek internet).')); document.head.appendChild(s); });
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    return window.pdfjsLib;
+  }
+  async function crossParsePdf(buf) {
+    const lib = await crossLoadPdfJs();
+    const pdf = await lib.getDocument({ data: buf }).promise;
+    const out = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const tc = await (await pdf.getPage(p)).getTextContent();
+      const items = tc.items.filter(it => it.str && it.str.trim()).map(it => ({ s: it.str.trim(), x: it.transform[4], y: it.transform[5] }));
+      items.sort((a, b) => b.y - a.y || a.x - b.x);
+      const lines = [];
+      items.forEach(it => { const L = lines.find(l => Math.abs(l.y - it.y) <= 3.5); if (L) L.it.push(it); else lines.push({ y: it.y, it: [it] }); });
+      lines.sort((a, b) => b.y - a.y).forEach(L => {
+        const txt = L.it.sort((a, b) => a.x - b.x).map(i => i.s).join('  ');
+        const m = txt.match(/^\s*(\d{1,4})\s+(.*)$/); if (!m) return;
+        const rest = m[2];
+        const dates = rest.match(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g); if (!dates || dates.length < 2) return;
+        const amts = [...rest.matchAll(/(-?)\s?Rp\s?([\d.,]+)/g)].map(a => (a[1] ? -1 : 1) * (parseInt(a[2].replace(/[^\d]/g, ''), 10) || 0));
+        if (!amts.length) return;
+        const di = rest.indexOf(dates[0]);
+        let head = rest.slice(0, di).trim(), phone = '';
+        const pm = head.match(/(?:^|\s)(\d{8,14})\s*$/); if (pm) { phone = pm[1]; head = head.slice(0, pm.index).trim(); }
+        const harga = amts[0], laba = amts.length > 1 ? amts[amts.length - 1] : amts[0], spare = amts.length >= 3 ? amts[1] : 0;
+        out.push({ nama: head.replace(/\s{2,}/g, ' '), phone: crossPhone(phone), tgl: crossDate(dates[1]), harga, spare, laba, ket: rest.slice(rest.indexOf(dates[1]) + dates[1].length).replace(/Rp.*/,'').trim().slice(0, 90) });
+      });
+    }
+    return out;
+  }
+  function crossCompare(rows) {
+    const hppData = computeHPP();
+    const wibDay = ts => new Date(ts + 7 * 3600e3).toISOString().slice(0, 10);
+    const info = s => ({ s, harga: Number(s.biayaFinal) || 0, hpp: Math.round(svcTotalHpp(s, hppData)), tgl: s.status === 'diambil' ? wibDay(svcCompletedAt(s)) : '' });
+    const all = services.map(info);
+    const used = new Set(), res = [];
+    const pick = (r, pool) => { // pilih yang harganya sama, lalu yang paling dekat
+      const c = pool.filter(a => !used.has(a.s.id)); if (!c.length) return null;
+      c.sort((a, b) => (a.s.status === 'diambil' ? 0 : 1) - (b.s.status === 'diambil' ? 0 : 1) || Math.abs(a.harga - r.harga) - Math.abs(b.harga - r.harga));
+      return c[0];
+    };
+    const order = rows.map((r, i) => i).sort((i, j) => (rows[j].phone ? 1 : 0) - (rows[i].phone ? 1 : 0));
+    const hit = {};
+    order.forEach(i => {
+      const r = rows[i]; let m = null, via = '';
+      if (r.phone) {
+        const exact = all.filter(a => crossPhone(a.s.customerPhone) === r.phone && Math.abs(a.harga - r.harga) === 0 && !used.has(a.s.id));
+        const same = all.filter(a => crossPhone(a.s.customerPhone) === r.phone && a.s.status === 'diambil' && wibDay(svcCompletedAt(a.s)).slice(0, 7) === r.tgl.slice(0, 7));
+        m = pick(r, exact) || pick(r, same) || pick(r, all.filter(a => crossPhone(a.s.customerPhone) === r.phone));
+        if (m) via = 'HP';
+      }
+      if (!m) {
+        const n = crossName(r.nama);
+        if (n) { const byName = all.filter(a => { const x = crossName(a.s.customerName); return x && (x === n || x.startsWith(n) || n.startsWith(x)) && (!a.s.customerPhone || !r.phone || crossPhone(a.s.customerPhone) === r.phone || true); });
+          const e = byName.filter(a => a.harga === r.harga && a.s.status === 'diambil');
+          m = pick(r, e); if (m) via = 'Nama'; }
+      }
+      if (m) used.add(m.s.id);
+      hit[i] = { m, via };
+    });
+    rows.forEach((r, i) => {
+      const { m, via } = hit[i];
+      if (!m) { res.push({ r, kind: 'sheet', note: 'Tidak ditemukan di aplikasi' }); return; }
+      const dif = [];
+      if (m.s.status !== 'diambil') dif.push('service belum selesai di aplikasi (status: ' + m.s.status + ')');
+      if (m.harga !== r.harga) dif.push('harga');
+      if (m.hpp !== r.spare) dif.push('sparepart');
+      if ((m.harga - m.hpp) !== r.laba) dif.push('laba');
+      const tglBeda = m.tgl && m.tgl !== r.tgl;
+      res.push({ r, a: m, via, kind: dif.length ? 'beda' : 'cocok', dif, tglBeda });
+    });
+    // service di aplikasi yang selesai dalam periode sheet tapi tidak ada di sheet
+    const tg = rows.map(r => r.tgl).filter(Boolean).sort();
+    if (tg.length) {
+      const [d1, d2] = [tg[0], tg[tg.length - 1]];
+      all.filter(a => a.s.status === 'diambil' && !used.has(a.s.id) && a.tgl >= d1 && a.tgl <= d2).sort((a, b) => a.tgl < b.tgl ? -1 : 1)
+        .forEach(a => res.push({ a, kind: 'app', note: (a.s.paid === false ? 'Belum lunas di aplikasi' : 'Lunas di aplikasi, belum ada di sheet') }));
+    }
+    return { res, period: tg.length ? [tg[0], tg[tg.length - 1]] : null };
+  }
+  function crossHtml() {
+    const st = crossState;
+    const upload = `<div class="bk-section-title">Crosscek dengan Google Sheet</div>
+      <div class="bk-stok-note" style="margin-bottom:10px;">Unggah file sheet service (PDF atau Excel) lalu aplikasi mencocokkannya dengan data service. Pencocokan lewat nomor HP (cadangan: nama + harga), lalu membandingkan Harga &harr; Biaya Final, Biaya Sparepart &harr; HPP, dan Laba &harr; Keuntungan. Data tidak diubah &mdash; hanya dibandingkan.</div>
+      <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px;">
+        <input type="file" id="bk-cross-file" accept=".pdf,.xlsx,.xls,.csv" />
+        ${st.busy ? '<span style="font-size:12.5px;">Membaca file...</span>' : ''}
+      </div>
+      ${st.err ? `<div class="bk-err" style="display:block; margin-bottom:12px;">${escapeAttr(st.err)}</div>` : ''}`;
+    if (!st.rows) return upload;
+    const { res, period } = crossCompare(st.rows);
+    const sum = f => res.reduce((a, x) => a + f(x), 0);
+    const sh = { n: st.rows.length, h: sum(x => x.r ? x.r.harga : 0), s: sum(x => x.r ? x.r.spare : 0), l: sum(x => x.r ? x.r.laba : 0) };
+    const ap = { n: res.filter(x => x.a).length, h: sum(x => x.a ? x.a.harga : 0), s: sum(x => x.a ? x.a.hpp : 0), l: sum(x => x.a ? x.a.harga - x.a.hpp : 0) };
+    // total aplikasi untuk baris yang ada di sheet saja (pasangan) vs seluruh periode
+    const cnt = k => res.filter(x => x.kind === k).length;
+    const fl = st.filter;
+    const chips = [['semua', 'Semua', res.length], ['masalah', 'Perlu dicek', cnt('beda') + cnt('sheet') + cnt('app')], ['beda', 'Beda angka', cnt('beda')], ['sheet', 'Hanya di sheet', cnt('sheet')], ['app', 'Hanya di aplikasi', cnt('app')], ['cocok', 'Cocok', cnt('cocok')]];
+    const show = res.filter(x => fl === 'semua' ? true : fl === 'masalah' ? x.kind !== 'cocok' : x.kind === fl);
+    const bg = { cocok: 'var(--paper)', beda: '#FFF6E5', sheet: '#FDECEC', app: '#EAF1FF' };
+    const lbl = { cocok: 'Cocok', beda: 'Beda', sheet: 'Hanya di sheet', app: 'Hanya di aplikasi' };
+    const fmtD = d => d ? d.split('-').reverse().join('/') : '-';
+    const th = 'padding:6px 8px; text-align:right; font-size:11px; color:var(--ink-soft); border-bottom:2px solid var(--line);';
+    const td = 'padding:6px 8px; text-align:right; font-family:\'IBM Plex Mono\',monospace; font-size:12px; border-bottom:1px solid var(--line);';
+    const cell = (a, b) => (a === b || a == null || b == null) ? rupiah(a == null ? b : a) : `<span style="color:var(--money-out); font-weight:700;">${rupiah(a)}</span><br/><span style="color:var(--ink-soft);">${rupiah(b)}</span>`;
+    const rowsHtml = show.map(x => {
+      const nm = x.r ? x.r.nama : (x.a.s.customerName || '');
+      const sub = x.kind === 'cocok' ? (x.tglBeda ? `Tanggal beda: sheet ${fmtD(x.r.tgl)}, aplikasi ${fmtD(x.a.tgl)}` : '') : x.kind === 'beda' ? ('Beda: ' + x.dif.join(', ') + (x.tglBeda ? `; tanggal sheet ${fmtD(x.r.tgl)} vs aplikasi ${fmtD(x.a.tgl)}` : '')) : x.note;
+      return `<tr style="background:${bg[x.kind]};"><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);"><b>${escapeAttr(nm)}</b>${x.a ? ` <span class="mono" style="font-size:10px;">${escapeAttr(x.a.s.kodeService || '')}</span>` : ''}<div style="font-size:11px; color:var(--ink-soft);">${lbl[x.kind]}${x.via ? ' &middot; via ' + x.via : ''} &middot; ${fmtD(x.r ? x.r.tgl : x.a.tgl)}${sub ? ' &middot; ' + escapeAttr(sub) : ''}</div></td>
+        <td style="${td}">${x.r && x.a ? cell(x.r.harga, x.a.harga) : rupiah(x.r ? x.r.harga : x.a.harga)}</td>
+        <td style="${td}">${x.r && x.a ? cell(x.r.spare, x.a.hpp) : rupiah(x.r ? x.r.spare : x.a.hpp)}</td>
+        <td style="${td}">${x.r && x.a ? cell(x.r.laba, x.a.harga - x.a.hpp) : rupiah(x.r ? x.r.laba : x.a.harga - x.a.hpp)}</td></tr>`;
+    }).join('');
+    const sel = (a, b) => `<td style="${td}">${rupiah(a)}</td><td style="${td}">${rupiah(b)}</td><td style="${td} color:${a - b === 0 ? 'var(--money-in)' : 'var(--money-out)'}; font-weight:700;">${rupiah(a - b)}</td>`;
+    return upload + `<div class="bk-stok-note" style="margin-bottom:8px;"><b>${escapeAttr(st.fileName)}</b> &middot; ${st.rows.length} baris sheet${period ? ' &middot; periode ' + fmtD(period[0]) + ' s/d ' + fmtD(period[1]) : ''}. Total di bawah membandingkan seluruh sheet dengan seluruh service aplikasi pada periode itu (termasuk yang hanya ada di salah satu sisi).</div>
+      <div style="overflow-x:auto; margin-bottom:12px;"><table style="width:100%; border-collapse:collapse; min-width:520px;"><thead><tr><th style="${th} text-align:left;"></th><th style="${th}">Sheet</th><th style="${th}">Aplikasi</th><th style="${th}">Selisih</th></tr></thead><tbody>
+        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Jumlah service</td><td style="${td}">${sh.n}</td><td style="${td}">${ap.n}</td><td style="${td} color:${sh.n === ap.n ? 'var(--money-in)' : 'var(--money-out)'}; font-weight:700;">${sh.n - ap.n}</td></tr>
+        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Harga &harr; Biaya Final</td>${sel(sh.h, ap.h)}</tr>
+        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Biaya Sparepart &harr; HPP</td>${sel(sh.s, ap.s)}</tr>
+        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Laba &harr; Keuntungan</td>${sel(sh.l, ap.l)}</tr></tbody></table></div>
+      <div class="bk-filter" id="bk-cross-chips" style="margin-bottom:10px;">${chips.map(c => `<div class="bk-chip ${fl === c[0] ? 'active' : ''}" data-cf="${c[0]}">${c[1]} &middot; ${c[2]}</div>`).join('')}</div>
+      <div style="margin-bottom:10px;"><button class="bk-btn" id="bk-cross-xls" type="button">Unduh hasil crosscek (Excel)</button></div>
+      <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; min-width:560px;"><thead><tr><th style="${th} text-align:left;">Pelanggan</th><th style="${th}">Harga (sheet / app)</th><th style="${th}">Sparepart / HPP</th><th style="${th}">Laba / Untung</th></tr></thead><tbody>${rowsHtml || `<tr><td colspan="4" class="bk-empty">Tidak ada baris pada filter ini.</td></tr>`}</tbody></table></div>`;
+  }
+  function wireCrossEvents() {
+    const f = document.getElementById('bk-cross-file');
+    if (f) f.addEventListener('change', async e => {
+      const file = e.target.files[0]; if (!file) return;
+      crossState.busy = true; crossState.err = ''; renderService();
+      try {
+        const buf = await file.arrayBuffer();
+        let rows;
+        if (/\.pdf$/i.test(file.name)) rows = await crossParsePdf(buf);
+        else { if (!window.XLSX) throw new Error('Modul Excel belum siap, coba lagi sebentar.'); rows = crossParseExcel(buf); }
+        if (!rows.length) throw new Error('Tidak ada baris service yang terbaca. Pastikan kolom: Nama, No Telp, Tanggal Pembayaran, Harga, Biaya Sparepart, Laba.');
+        crossState.rows = rows; crossState.fileName = file.name; crossState.filter = 'masalah';
+      } catch (err) { console.error(err); crossState.err = 'Gagal membaca file: ' + (err.message || err); crossState.rows = null; }
+      crossState.busy = false; renderService();
+    });
+    const chips = document.getElementById('bk-cross-chips');
+    if (chips) chips.addEventListener('click', e => { const c = e.target.closest('[data-cf]'); if (!c) return; crossState.filter = c.dataset.cf; renderService(); });
+    const x = document.getElementById('bk-cross-xls');
+    if (x) x.addEventListener('click', () => {
+      const { res } = crossCompare(crossState.rows);
+      const aoa = [['Status', 'Nama', 'Kode Service', 'Tanggal sheet', 'Tanggal aplikasi', 'Harga sheet', 'Biaya Final app', 'Sparepart sheet', 'HPP app', 'Laba sheet', 'Untung app', 'Catatan']];
+      res.forEach(r => aoa.push([{ cocok: 'Cocok', beda: 'Beda angka', sheet: 'Hanya di sheet', app: 'Hanya di aplikasi' }[r.kind], r.r ? r.r.nama : r.a.s.customerName, r.a ? r.a.s.kodeService : '', r.r ? r.r.tgl : '', r.a ? r.a.tgl : '', r.r ? r.r.harga : '', r.a ? r.a.harga : '', r.r ? r.r.spare : '', r.a ? r.a.hpp : '', r.r ? r.r.laba : '', r.a ? r.a.harga - r.a.hpp : '', (r.dif || []).join(', ') || r.note || '']));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Crosscek'); XLSX.writeFile(wb, 'crosscek-service.xlsx');
+    });
   }
 
   function svcRiwayatData() {
