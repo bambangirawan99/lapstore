@@ -2762,7 +2762,8 @@ window.storage = {
     const storeName = document.getElementById('bk-storename').value || 'Toko Saya';
     const sisa = Math.max(0, (Number(s.biayaFinal) || 0) - (Number(s.dpAmount) || 0));
     const L = [];
-    L.push(...thermalCenter(storeName)); L.push(...thermalCenter('Nota Service Laptop'));
+    L.push(...thermalCenter(storeName)); L.push(...thermalCenter(s._invoice ? 'Invoice Service Laptop' : 'Nota Service Laptop'));
+    if (s._invoice) L.push(...thermalCenter('** BELUM DIBAYAR **'));
     if (s.kodeService) L.push(...thermalCenter(s.kodeService));
     L.push(THERMAL_LINE);
     L.push(...thermalWrap('Pelanggan: ' + (s.customerName || '-'), THERMAL_W));
@@ -2773,7 +2774,7 @@ window.storage = {
     L.push(...thermalRow('Biaya final', rupiah(s.biayaFinal)));
     if (s.dpAmount) { L.push(...thermalRow('DP', rupiah(s.dpAmount))); L.push(...thermalRow('Sisa dibayar', rupiah(sisa))); }
     L.push(THERMAL_LINE);
-    L.push(...thermalRow('TOTAL', rupiah(s.biayaFinal)));
+    L.push(...thermalRow(s._invoice ? 'TOTAL TAGIHAN' : 'TOTAL', rupiah(s._invoice ? sisa : s.biayaFinal)));
     L.push(THERMAL_LINE);
     L.push(new Date().toLocaleString('id-ID'));
     L.push('Transfer ke:');
@@ -2897,7 +2898,7 @@ window.storage = {
     const lines = [];
     lines.push(storeName);
     lines.push('='.repeat(24));
-    lines.push('Nota Service Laptop');
+    lines.push(s._invoice ? 'Invoice Service Laptop (BELUM DIBAYAR)' : 'Nota Service Laptop');
     lines.push('');
     if (s.kodeService) lines.push(`Kode Service: ${s.kodeService}`);
     lines.push(`Pelanggan: ${s.customerName || '-'}`);
@@ -2909,6 +2910,7 @@ window.storage = {
       lines.push(`DP: ${rupiah(s.dpAmount)}`);
       lines.push(`Sisa dibayar: ${rupiah(sisa)}`);
     }
+    if (s._invoice) lines.push(`TOTAL TAGIHAN: ${rupiah(sisa)}`);
     lines.push(new Date().toLocaleString('id-ID'));
     lines.push('-'.repeat(24));
     lines.push('Pembayaran transfer ke:');
@@ -2928,7 +2930,7 @@ window.storage = {
           <div class="bk-close-x" id="bk-receipt-close">&times;</div>
           <div class="bk-receipt" id="bk-receipt-card">
             <div class="r-store">${storeName}</div>
-            <div class="r-sub">Nota Service Laptop</div>
+            <div class="r-sub">${s._invoice ? 'Invoice Service Laptop' : 'Nota Service Laptop'}</div>${s._invoice ? '<div class="r-sub" style="font-weight:800; color:var(--money-out);">BELUM DIBAYAR &middot; pratinjau sebelum service selesai</div>' : ''}
             ${s.kodeService ? `<div class="r-sub" style="font-weight:700;">${escapeAttr(s.kodeService)}</div>` : ''}
             <hr/>
             <div class="r-item">
@@ -2944,7 +2946,7 @@ window.storage = {
             <div class="r-item-top"><span>Sisa dibayar</span><span>${rupiah(sisa)}</span></div>
             ` : ''}
             <hr/>
-            <div class="r-total"><span>Total dibayar</span><span>${rupiah(s.biayaFinal)}</span></div>
+            <div class="r-total"><span>${s._invoice ? 'Total tagihan' : 'Total dibayar'}</span><span>${rupiah(s._invoice ? sisa : s.biayaFinal)}</span></div>
             <div class="r-note">${new Date().toLocaleString('id-ID')}</div>
             <hr/>
             <div style="text-align:center; font-size:11px; line-height:1.6;">
@@ -6435,6 +6437,7 @@ window.storage = {
         </div>
         <div class="bk-svc-actions">
           ${s.status === 'diterima' ? `<button class="bk-btn ghost act-wa-diterima" data-id="${s.id}">Kirim WA konfirmasi diterima</button>` : ''}
+          <button class="bk-btn ghost act-invoice" data-id="${s.id}">Lihat invoice</button>
           <button class="bk-btn primary act-selesai" data-id="${s.id}">Service selesai</button>
         </div>`;
     } else if (s.status === 'selesai') {
@@ -6761,6 +6764,15 @@ window.storage = {
       renderService();
     }));
 
+    list.querySelectorAll('.act-invoice').forEach(b => b.addEventListener('click', () => {
+      const id = b.dataset.id;
+      const s = services.find(x => x.id === id);
+      if (!s) return;
+      const biayaEl = list.querySelector(`.svc-biaya-final[data-id="${id}"]`);
+      const biaya = biayaEl ? (Number(biayaEl.value) || 0) : (Number(s.biayaFinal) || 0);
+      if (!biaya) { showToast('Isi dulu biaya final service untuk menampilkan invoice.'); return; }
+      showServiceReceipt({ ...s, biayaFinal: biaya, _invoice: true });
+    }));
     list.querySelectorAll('.act-selesai').forEach(b => b.addEventListener('click', () => {
       const id = b.dataset.id;
       const s = services.find(x => x.id === id);
