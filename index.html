@@ -675,6 +675,7 @@ window.storage = {
   let riwayatMonth = 'semua';
   let riwayatSearchQuery = '';
   let riwayatKat = 'semua'; // sub-filter kategori kode barang di Riwayat > Penjualan
+  let riwayatBonus = 'semua'; // sub-filter Riwayat > Penjualan: semua | bonus (transaksi yang memuat item bonus) | tanpa (tanpa item bonus)
   let riwayatKatBeli = 'semua'; // sama, untuk Riwayat > Pembelian
   let riwayatSortBy = 'tanggal'; // tanggal | hasil | nama
   let riwayatSortDir = 'desc'; // desc = terbaru/terbesar/Z-A, asc = terlama/terkecil/A-Z
@@ -3744,6 +3745,14 @@ window.storage = {
         // pembelian barang minus yang tertaut ke pembelian laptop (uang keluar sungguhan) ikut dihitung
         src = src.concat(byMonth.filter(t => t.type === 'pembelian' && t.linkedMinusOf));
       }
+      let bonusBar = '';
+      if (isJual) {
+        const adaBonus = t => (t.items || []).some(i => i.bonus);
+        const nB = src.filter(adaBonus).length, nT = src.length - nB;
+        const bb = (key, label, n) => `<div class="bk-chip ${riwayatBonus === key ? 'active' : ''}" data-rb="${key}">${label} &middot; ${n}</div>`;
+        bonusBar = `<div class="bk-filter" style="margin-bottom:8px;">${bb('semua', 'Semua penjualan', src.length)}${bb('tanpa', 'Tanpa bonus', nT)}${bb('bonus', 'Bonus dari penjualan laptop', nB)}</div>`;
+        if (riwayatBonus === 'bonus') src = src.filter(adaBonus); else if (riwayatBonus === 'tanpa') src = src.filter(t => !adaBonus(t));
+      }
       const linesAll = [];
       src.forEach(t => (t.items || []).forEach((it, idx) => {
         const code = (it.code || '').trim() || reg.byName[(it.name || '').trim().toLowerCase()] || '';
@@ -3755,7 +3764,7 @@ window.storage = {
       // Penjualan hanya menampilkan kategori Stock Laptop (LPSTK), Aksesoris (ACC), dan Sparepart (SPP).
       // Barang berkode lama (LPSRV) / LPMTOKO tidak ditampilkan di ringkasan & tombol kategori penjualan.
       if (isJual) { for (let q = linesAll.length - 1; q >= 0; q--) if (!['laptop', 'acc', 'spp'].includes(linesAll[q].kat)) linesAll.splice(q, 1); }
-      if (!linesAll.length) return '<div class="bk-empty">Tidak ada transaksi pada kategori/bulan ini.</div>';
+      if (!linesAll.length) return bonusBar + '<div class="bk-empty">Tidak ada transaksi pada kategori/bulan ini.</div>';
       // Penjualan: tombol kategori (seperti halaman Stok) supaya tidak scroll panjang. LPMTOKO & LPSRV hanya muncul kalau ada datanya.
       let katBar = '';
       {
@@ -3770,7 +3779,7 @@ window.storage = {
       }
       const selKat = isJual ? riwayatKat : riwayatKatBeli;
       const lines = selKat !== 'semua' ? linesAll.filter(l => l.kat === selKat) : linesAll;
-      if (!lines.length) return katBar + `<div class="bk-empty">Tidak ada ${isJual ? 'penjualan' : 'pembelian'} pada kategori ini di periode ini.</div>`;
+      if (!lines.length) return bonusBar + katBar + `<div class="bk-empty">Tidak ada ${isJual ? 'penjualan' : 'pembelian'} pada kategori ini di periode ini.</div>`;
       const owner = isOwner();
       const cats = STOK_KAT.filter(k => lines.some(l => l.kat === k.key));
       const sumOf = arr => arr.reduce((a, l) => ({ qty: a.qty + l.qty, hasil: a.hasil + l.hasil, hpp: a.hpp + l.hpp, untung: a.untung + l.untung }), { qty: 0, hasil: 0, hpp: 0, untung: 0 });
@@ -3843,7 +3852,7 @@ window.storage = {
           <div class="bk-stok-note" style="margin-top:4px;">Ringkasan dihitung per barang menurut kodenya, sedangkan daftar di bawah per transaksi utuh. Jumlah unit tidak berubah; selisih hanya barang lain yang dijual dalam nota yang sama.</div></details>`;
         }
       }
-      return `${katBar}<div class="bk-section-title" style="margin-top:4px;">Ringkasan per kategori kode barang</div>${summary}${rekon}<div class="bk-stok-note" style="margin-bottom:6px;">${catatan}</div>${bawah}`;
+      return `${bonusBar}${katBar}<div class="bk-section-title" style="margin-top:4px;">Ringkasan per kategori kode barang</div>${summary}${rekon}<div class="bk-stok-note" style="margin-bottom:6px;">${catatan}</div>${bawah}`;
     }
     const masuk = byMonth.filter(t => t.type === 'penjualan').reduce((s,t) => s + t.total, 0);
     const keluar = byMonth.filter(t => t.type === 'pembelian').reduce((s,t) => s + t.total, 0);
@@ -4030,6 +4039,7 @@ window.storage = {
     if (dlLrBtn) dlLrBtn.addEventListener('click', () => downloadLabaRugi(riwayatMonth, byMonth, masuk, keluar, hppBulan, labaKotorBulan));
     const dlLrExcelBtn = document.getElementById('bk-download-lr-excel');
     if (dlLrExcelBtn) dlLrExcelBtn.addEventListener('click', () => downloadLabaRugiExcel(riwayatMonth, byMonth, masuk, keluar, hppBulan, labaKotorBulan));
+    bodyEl.querySelectorAll('.bk-chip[data-rb]').forEach(c => c.addEventListener('click', () => { riwayatBonus = c.dataset.rb; renderRiwayat(); }));
     bodyEl.querySelectorAll('.bk-chip[data-rk]').forEach(c => c.addEventListener('click', () => { if (riwayatFilter === 'pembelian') riwayatKatBeli = c.dataset.rk; else riwayatKat = c.dataset.rk; renderRiwayat(); }));
     bodyEl.querySelectorAll('.bk-chip[data-f]').forEach(c => c.addEventListener('click', () => { riwayatFilter = c.dataset.f; selectedTxnIds.clear(); renderRiwayat(); }));
     bodyEl.querySelectorAll('.bk-list-row-wrap').forEach(w => {
