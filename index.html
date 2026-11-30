@@ -663,6 +663,7 @@ window.storage = {
     { id: 'riwayat', label: 'Riwayat' },
     { id: 'laporan', label: 'Laporan' },
     { id: 'koreksikas', label: 'Koreksi Kas', ownerOnly: true },
+    { id: 'kasmandiri', label: 'Arus Kas Mandiri', ownerOnly: true },
     { id: 'migrasi', label: 'Migrasi Data' },
     { id: 'cari', label: 'Cari' },
   ];
@@ -1254,7 +1255,7 @@ window.storage = {
   }
 
   function renderBody() {
-    if ((activeTab === 'piutang' || activeTab === 'koreksikas') && !isOwner()) {
+    if ((activeTab === 'piutang' || activeTab === 'koreksikas' || activeTab === 'kasmandiri') && !isOwner()) {
       activeTab = 'dashboard';
     }
     if (activeTab === 'dashboard') return renderDashboard();
@@ -1267,6 +1268,7 @@ window.storage = {
     if (activeTab === 'riwayat') return renderRiwayat();
     if (activeTab === 'laporan') return renderLaporan();
     if (activeTab === 'koreksikas') return renderKoreksiKas();
+    if (activeTab === 'kasmandiri') return renderKasMandiri();
     if (activeTab === 'migrasi') return renderMigrasiData();
     if (activeTab === 'cari') return renderCari();
   }
@@ -7492,6 +7494,204 @@ window.storage = {
       ${batal ? '' : '<div class="bk-row-actions"><button class="bk-btn kk-batal-btn" type="button">Batalkan</button></div>'}
     </div>`;
   }
+  // ---------- ARUS KAS MANDIRI (berdiri sendiri: TIDAK masuk Laba Rugi, Neraca, Jurnal, maupun Kas otomatis) ----------
+  // Data: 'kasm-kat:<id>' (kategori buatan sendiri, bisa diubah/dihapus), 'kasm:<id>' (catatan uang masuk/keluar/transfer,
+  // bisa diedit/dihapus) dan 'kasm-saldo-awal' (saldo awal per rekening).
+  const KASM_REKENING = () => BANK_ACCOUNTS.map(a => ({ id: a.id, label: a.label })).concat([{ id: 'tunai', label: 'Kas Tunai' }]);
+  const kasmRekLabel = id => { const a = KASM_REKENING().find(x => x.id === id); return a ? a.label : (id || '-'); };
+  const KASM_DEFAULT_KAT = [
+    ['Setoran modal', 'masuk'], ['Pinjaman masuk', 'masuk'], ['Pemasukan lain-lain', 'masuk'],
+    ['Penarikan modal', 'keluar'], ['Pembayaran cicilan', 'keluar'], ['Biaya operasional', 'keluar'],
+    ['Listrik & internet', 'keluar'], ['Pengeluaran lain-lain', 'keluar'],
+  ];
+  let kasmKat = [], kasmList = [], kasmSaldoAwal = {};
+  let kasmMonth = null, kasmFilterJenis = 'semua', kasmFilterKat = 'semua', kasmSearch = '', kasmShowKat = false, kasmShowSaldo = false, kasmEditId = null;
+  function kasmTodayStr() { const d = new Date(Date.now() + 7 * 3600e3); return d.toISOString().slice(0, 10); }
+  function kasmBlankForm() { return { tanggal: kasmTodayStr(), jenis: 'keluar', kategoriId: '', nominal: '', rekening: BANK_ACCOUNTS[0].id, rekeningTujuan: BANK_ACCOUNTS[1] ? BANK_ACCOUNTS[1].id : 'tunai', keterangan: '' }; }
+  let kasmForm = kasmBlankForm();
+  async function loadKasMandiri() {
+    kasmKat = []; kasmList = []; kasmSaldoAwal = {};
+    try {
+      const k1 = await window.storage.list('kasm-kat:', true);
+      ((k1 && k1.keys) || []).forEach(k => { try { const v = k1.valueByKey[k]; if (v) kasmKat.push(JSON.parse(v)); } catch (e) {} });
+      const k2 = await window.storage.list('kasm:', true);
+      ((k2 && k2.keys) || []).forEach(k => { try { const v = k2.valueByKey[k]; if (v) kasmList.push(JSON.parse(v)); } catch (e) {} });
+      const safeGet = async k => { try { return await window.storage.get(k, true); } catch (e) { return null; } }; // key belum ada = lempar error
+      const sa = await safeGet('kasm-saldo-awal');
+      if (sa && sa.value) kasmSaldoAwal = JSON.parse(sa.value) || {};
+      const seeded = await safeGet('kasm-seeded');
+      if (!kasmKat.length && !(seeded && seeded.value)) {
+        for (const [nama, arah] of KASM_DEFAULT_KAT) { const c = { id: uid(), nama, arah, createdAt: Date.now() }; await window.storage.set('kasm-kat:' + c.id, JSON.stringify(c), true); kasmKat.push(c); }
+        await window.storage.set('kasm-seeded', '1', true);
+      }
+    } catch (e) { console.error('Gagal memuat arus kas mandiri', e); }
+    kasmKat.sort((a, b) => (a.arah === b.arah ? 0 : a.arah === 'masuk' ? -1 : 1) || (a.createdAt || 0) - (b.createdAt || 0));
+    kasmList.sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || '') || (b.createdAt || 0) - (a.createdAt || 0));
+  }
+  const kasmSaveKat = c => window.storage.set('kasm-kat:' + c.id, JSON.stringify(c), true);
+  const kasmSaveEntry = e => window.storage.set('kasm:' + e.id, JSON.stringify(e), true);
+  function kasmKatName(id) { const c = kasmKat.find(x => x.id === id); return c ? c.nama : '(kategori dihapus)'; }
+  function kasmMonths() { const s = new Set(kasmList.map(e => (e.tanggal || '').slice(0, 7)).filter(Boolean)); s.add(kasmTodayStr().slice(0, 7)); return [...s].sort().reverse(); }
+  function kasmSaldoRek(sampaiTgl) { // saldo per rekening (seluruh waktu atau sampai tanggal tertentu)
+    const r = {}; KASM_REKENING().forEach(a => r[a.id] = { awal: Number(kasmSaldoAwal[a.id]) || 0, masuk: 0, keluar: 0, trIn: 0, trOut: 0 });
+    kasmList.forEach(e => {
+      if (sampaiTgl && e.tanggal > sampaiTgl) return;
+      const n = Number(e.nominal) || 0;
+      if (e.jenis === 'transfer') { if (r[e.rekening]) r[e.rekening].trOut += n; if (r[e.rekeningTujuan]) r[e.rekeningTujuan].trIn += n; }
+      else if (r[e.rekening]) r[e.rekening][e.jenis === 'masuk' ? 'masuk' : 'keluar'] += n;
+    });
+    Object.values(r).forEach(x => x.saldo = x.awal + x.masuk - x.keluar + x.trIn - x.trOut);
+    return r;
+  }
+  function renderKasMandiri() {
+    if (!kasmMonth) kasmMonth = kasmTodayStr().slice(0, 7);
+    const inp = 'width:100%; border:1.5px solid var(--line); border-radius:12px; padding:9px 12px; font-size:13.5px; font-family:\'Inter\',sans-serif; background:#fff;';
+    const months = kasmMonths(); if (kasmMonth !== 'semua' && !months.includes(kasmMonth)) months.unshift(kasmMonth);
+    const inMonth = e => kasmMonth === 'semua' || (e.tanggal || '').startsWith(kasmMonth);
+    const bulanList = kasmList.filter(inMonth);
+    const nonTr = bulanList.filter(e => e.jenis !== 'transfer');
+    const sumMasuk = nonTr.filter(e => e.jenis === 'masuk').reduce((a, e) => a + (Number(e.nominal) || 0), 0);
+    const sumKeluar = nonTr.filter(e => e.jenis === 'keluar').reduce((a, e) => a + (Number(e.nominal) || 0), 0);
+    const sumTransfer = bulanList.filter(e => e.jenis === 'transfer').reduce((a, e) => a + (Number(e.nominal) || 0), 0);
+    const saldo = kasmSaldoRek(); const totalSaldo = Object.values(saldo).reduce((a, x) => a + x.saldo, 0);
+    // ringkasan per kategori (periode terpilih)
+    const perKat = {}; nonTr.forEach(e => { const k = e.kategoriId || '-'; perKat[k] = perKat[k] || { masuk: 0, keluar: 0, n: 0 }; perKat[k][e.jenis] += Number(e.nominal) || 0; perKat[k].n++; });
+    const q = kasmSearch.trim().toLowerCase();
+    const view = bulanList.filter(e => (kasmFilterJenis === 'semua' || e.jenis === kasmFilterJenis) && (kasmFilterKat === 'semua' || e.kategoriId === kasmFilterKat) && (!q || `${e.keterangan || ''} ${kasmKatName(e.kategoriId)} ${kasmRekLabel(e.rekening)}`.toLowerCase().includes(q)));
+    const f = kasmForm; const katOpts = kasmKat.filter(c => c.arah === f.jenis);
+    if (f.jenis !== 'transfer' && !katOpts.some(c => c.id === f.kategoriId)) f.kategoriId = katOpts[0] ? katOpts[0].id : '';
+    const rekOpts = (sel) => KASM_REKENING().map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${escapeAttr(a.label)}</option>`).join('');
+    const th = 'padding:6px 8px; text-align:right; font-size:11px; color:var(--ink-soft); border-bottom:2px solid var(--line);';
+    const td = 'padding:6px 8px; text-align:right; font-family:\'IBM Plex Mono\',monospace; font-size:12px; border-bottom:1px solid var(--line);';
+    bodyEl.innerHTML = `
+      <div class="bk-stats">
+        <div class="bk-stat in"><div class="lbl">Uang masuk (${escapeAttr(monthLabel(kasmMonth))})</div><div class="val">${rupiah(sumMasuk)}</div></div>
+        <div class="bk-stat out"><div class="lbl">Uang keluar</div><div class="val">${rupiah(sumKeluar)}</div></div>
+        <div class="bk-stat ${sumMasuk - sumKeluar >= 0 ? 'in' : 'out'}"><div class="lbl">Arus kas bersih</div><div class="val">${rupiah(sumMasuk - sumKeluar)}</div></div>
+      </div>
+      <div class="bk-stok-note" style="margin-bottom:12px;">Pencatatan <b>mandiri</b>: tidak dihitung ke Laba Rugi, Neraca, Jurnal, atau saldo Kas otomatis, dan tidak mengubah data penjualan/service/beban. Transfer antar rekening hanya memindahkan saldo (bukan uang masuk/keluar). Catatan boleh diedit dan dihapus.</div>
+      <div class="bk-card">
+        <div class="bk-section-title" style="margin-top:0;">${kasmEditId ? 'Edit catatan arus kas' : 'Catat arus kas'}</div>
+        <div class="bk-field"><label>Tanggal</label><input id="km-tgl" type="date" value="${escapeAttr(f.tanggal)}" style="${inp}"></div>
+        <div class="bk-field"><label>Jenis</label><select id="km-jenis" style="${inp}"><option value="masuk" ${f.jenis === 'masuk' ? 'selected' : ''}>Uang masuk</option><option value="keluar" ${f.jenis === 'keluar' ? 'selected' : ''}>Uang keluar</option><option value="transfer" ${f.jenis === 'transfer' ? 'selected' : ''}>Transfer antar rekening</option></select></div>
+        ${f.jenis === 'transfer' ? '' : `<div class="bk-field"><label>Kategori</label><select id="km-kat" style="${inp}">${katOpts.map(c => `<option value="${c.id}" ${f.kategoriId === c.id ? 'selected' : ''}>${escapeAttr(c.nama)}</option>`).join('') || '<option value="">(belum ada kategori, tambah di bawah)</option>'}</select></div>`}
+        <div class="bk-field"><label>Nominal (Rp)</label><input id="km-nominal" type="number" min="0" inputmode="numeric" value="${escapeAttr(f.nominal)}" style="${inp}"></div>
+        <div class="bk-field"><label>${f.jenis === 'transfer' ? 'Dari rekening' : f.jenis === 'masuk' ? 'Masuk ke rekening' : 'Dibayar dari rekening'}</label><select id="km-rek" style="${inp}">${rekOpts(f.rekening)}</select></div>
+        ${f.jenis === 'transfer' ? `<div class="bk-field"><label>Ke rekening</label><select id="km-rek2" style="${inp}">${rekOpts(f.rekeningTujuan)}</select></div>` : ''}
+        <div class="bk-field"><label>Keterangan</label><input id="km-ket" type="text" value="${escapeAttr(f.keterangan)}" placeholder="mis. bayar listrik Nov / cicilan bank" style="${inp}"></div>
+        <div id="km-err" class="bk-error" style="display:none"></div>
+        <button class="bk-btn primary" id="km-save" type="button">${kasmEditId ? 'Simpan perubahan' : 'Simpan catatan'}</button>
+        ${kasmEditId ? '<button class="bk-btn ghost" id="km-cancel" type="button">Batal edit</button>' : ''}
+      </div>
+      <div class="bk-section-title">Saldo per rekening (sampai hari ini)</div>
+      <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; min-width:560px;"><thead><tr><th style="${th} text-align:left;">Rekening</th><th style="${th}">Saldo awal</th><th style="${th}">Masuk</th><th style="${th}">Keluar</th><th style="${th}">Transfer +/-</th><th style="${th}">Saldo</th></tr></thead><tbody>
+        ${KASM_REKENING().map(a => { const x = saldo[a.id]; return `<tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">${escapeAttr(a.label)}</td><td style="${td}">${rupiah(x.awal)}</td><td style="${td}">${rupiah(x.masuk)}</td><td style="${td}">${rupiah(x.keluar)}</td><td style="${td}">${rupiah(x.trIn - x.trOut)}</td><td style="${td} font-weight:800;">${rupiah(x.saldo)}</td></tr>`; }).join('')}
+        <tr style="background:var(--paper);"><td style="padding:6px 8px; font-size:12px; font-weight:800;">Total semua rekening</td><td colspan="4"></td><td style="${td} font-weight:800;">${rupiah(totalSaldo)}</td></tr></tbody></table></div>
+      <div style="margin:8px 0 14px;"><button class="bk-btn ghost" id="km-saldo-toggle" type="button">${kasmShowSaldo ? 'Tutup' : 'Atur saldo awal rekening'}</button></div>
+      ${kasmShowSaldo ? `<div class="bk-card"><div class="bk-stok-note" style="margin-bottom:8px;">Isi saldo rekening pada saat mulai memakai pencatatan ini (saldo nyata di mutasi/brankas).</div>
+        ${KASM_REKENING().map(a => `<div class="bk-field"><label>${escapeAttr(a.label)}</label><input class="km-saldo-in" data-rek="${a.id}" type="number" inputmode="numeric" value="${escapeAttr(kasmSaldoAwal[a.id] || '')}" style="${inp}"></div>`).join('')}
+        <button class="bk-btn primary" id="km-saldo-save" type="button">Simpan saldo awal</button></div>` : ''}
+      <div class="bk-section-title">Ringkasan per kategori &middot; ${escapeAttr(monthLabel(kasmMonth))}</div>
+      <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; min-width:420px;"><thead><tr><th style="${th} text-align:left;">Kategori</th><th style="${th}">Catatan</th><th style="${th}">Masuk</th><th style="${th}">Keluar</th></tr></thead><tbody>
+        ${Object.entries(perKat).sort((a, b) => (b[1].masuk + b[1].keluar) - (a[1].masuk + a[1].keluar)).map(([id, x]) => `<tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">${escapeAttr(kasmKatName(id))}</td><td style="${td}">${x.n}</td><td style="${td}">${x.masuk ? rupiah(x.masuk) : '-'}</td><td style="${td}">${x.keluar ? rupiah(x.keluar) : '-'}</td></tr>`).join('') || `<tr><td colspan="4" class="bk-empty">Belum ada catatan pada periode ini.</td></tr>`}
+        ${sumTransfer ? `<tr><td style="padding:6px 8px; font-size:12px;" colspan="2">Transfer antar rekening (tidak dihitung masuk/keluar)</td><td style="${td}" colspan="2">${rupiah(sumTransfer)}</td></tr>` : ''}
+      </tbody></table></div>
+      <div class="bk-section-title">Daftar catatan</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+        <select id="km-f-bulan" style="${inp} width:auto;"><option value="semua" ${kasmMonth === 'semua' ? 'selected' : ''}>Semua bulan</option>${months.map(m => `<option value="${m}" ${kasmMonth === m ? 'selected' : ''}>${escapeAttr(monthLabel(m))}</option>`).join('')}</select>
+        <select id="km-f-jenis" style="${inp} width:auto;"><option value="semua">Semua jenis</option><option value="masuk" ${kasmFilterJenis === 'masuk' ? 'selected' : ''}>Masuk</option><option value="keluar" ${kasmFilterJenis === 'keluar' ? 'selected' : ''}>Keluar</option><option value="transfer" ${kasmFilterJenis === 'transfer' ? 'selected' : ''}>Transfer</option></select>
+        <select id="km-f-kat" style="${inp} width:auto;"><option value="semua">Semua kategori</option>${kasmKat.map(c => `<option value="${c.id}" ${kasmFilterKat === c.id ? 'selected' : ''}>${escapeAttr(c.nama)}</option>`).join('')}</select>
+        <input id="km-f-q" type="search" placeholder="Cari keterangan" value="${escapeAttr(kasmSearch)}" style="${inp} width:auto; min-width:150px;">
+        <button class="bk-btn" id="km-excel" type="button">Unduh Excel</button>
+      </div>
+      <div id="km-list">${view.map(e => `<div class="bk-card" style="padding:10px 12px; margin-bottom:8px; display:flex; gap:10px; align-items:center; justify-content:space-between;">
+        <div style="min-width:0;"><div style="font-weight:700; font-size:13px;">${e.jenis === 'transfer' ? 'Transfer' : escapeAttr(kasmKatName(e.kategoriId))} <span style="font-weight:500; color:var(--ink-soft); font-size:11.5px;">&middot; ${escapeAttr(e.tanggal.split('-').reverse().join('/'))}</span></div>
+          <div style="font-size:12px; color:var(--ink-soft);">${e.jenis === 'transfer' ? escapeAttr(kasmRekLabel(e.rekening)) + ' &rarr; ' + escapeAttr(kasmRekLabel(e.rekeningTujuan)) : escapeAttr(kasmRekLabel(e.rekening))}${e.keterangan ? ' &middot; ' + escapeAttr(e.keterangan) : ''}</div></div>
+        <div style="text-align:right; white-space:nowrap;"><div style="font-family:'IBM Plex Mono',monospace; font-weight:800; color:${e.jenis === 'masuk' ? 'var(--money-in)' : e.jenis === 'keluar' ? 'var(--money-out)' : 'var(--ink)'};">${e.jenis === 'masuk' ? '+' : e.jenis === 'keluar' ? '-' : ''}${rupiah(e.nominal)}</div>
+          <div><span class="bk-icon-btn km-edit" data-id="${e.id}" title="Edit" style="display:inline-flex;">&#9998;</span> <span class="bk-icon-btn danger km-del" data-id="${e.id}" title="Hapus" style="display:inline-flex;">&times;</span></div></div></div>`).join('') || '<div class="bk-empty">Tidak ada catatan pada filter ini.</div>'}</div>
+      <div class="bk-section-title">Kategori arus kas</div>
+      <div class="bk-stok-note" style="margin-bottom:8px;">Buat kategori sendiri (mis. penarikan modal, pinjaman masuk, cicilan, listrik &amp; internet). Kategori bisa diganti nama atau dihapus; kategori yang sudah dipakai tidak bisa dihapus (ganti nama saja, atau pindahkan catatannya dulu).</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;"><input id="km-kat-nama" type="text" placeholder="Nama kategori baru" style="${inp} width:auto; min-width:200px;"><select id="km-kat-arah" style="${inp} width:auto;"><option value="keluar">Untuk uang keluar</option><option value="masuk">Untuk uang masuk</option></select><button class="bk-btn" id="km-kat-add" type="button">Tambah kategori</button></div>
+      <div>${kasmKat.map(c => { const n = kasmList.filter(e => e.kategoriId === c.id).length; return `<div class="bk-card" style="padding:8px 12px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:8px;"><div style="font-size:13px;"><b>${escapeAttr(c.nama)}</b> <span style="font-size:11.5px; color:var(--ink-soft);">&middot; ${c.arah === 'masuk' ? 'uang masuk' : 'uang keluar'} &middot; ${n} catatan</span></div><div><span class="bk-icon-btn km-kat-edit" data-id="${c.id}" title="Ganti nama / arah" style="display:inline-flex;">&#9998;</span> <span class="bk-icon-btn danger km-kat-del" data-id="${c.id}" title="Hapus kategori" style="display:inline-flex;">&times;</span></div></div>`; }).join('')}</div>`;
+    wireKasMandiri();
+  }
+  function wireKasMandiri() {
+    const $ = id => document.getElementById(id);
+    const err = m => { const el = $('km-err'); el.textContent = m; el.style.display = m ? 'block' : 'none'; };
+    $('km-tgl').addEventListener('input', e => kasmForm.tanggal = e.target.value);
+    $('km-jenis').addEventListener('change', e => { kasmForm.jenis = e.target.value; kasmForm.kategoriId = ''; renderKasMandiri(); });
+    if ($('km-kat')) $('km-kat').addEventListener('change', e => kasmForm.kategoriId = e.target.value);
+    $('km-nominal').addEventListener('input', e => kasmForm.nominal = e.target.value);
+    $('km-rek').addEventListener('change', e => kasmForm.rekening = e.target.value);
+    if ($('km-rek2')) $('km-rek2').addEventListener('change', e => kasmForm.rekeningTujuan = e.target.value);
+    $('km-ket').addEventListener('input', e => kasmForm.keterangan = e.target.value);
+    $('km-save').addEventListener('click', async () => {
+      const f = kasmForm, nominal = Math.round(Number(f.nominal) || 0);
+      if (!f.tanggal) return err('Tanggal wajib diisi.');
+      if (nominal <= 0) return err('Nominal harus lebih dari 0.');
+      if (f.jenis === 'transfer' && f.rekening === f.rekeningTujuan) return err('Rekening asal dan tujuan tidak boleh sama.');
+      if (f.jenis !== 'transfer' && !f.kategoriId) return err('Pilih kategori dulu (atau tambah kategori di bagian bawah).');
+      const old = kasmEditId ? kasmList.find(x => x.id === kasmEditId) : null;
+      const rec = { id: old ? old.id : uid(), tanggal: f.tanggal, jenis: f.jenis, kategoriId: f.jenis === 'transfer' ? '' : f.kategoriId, nominal, rekening: f.rekening, rekeningTujuan: f.jenis === 'transfer' ? f.rekeningTujuan : '', keterangan: f.keterangan.trim(), createdAt: old ? old.createdAt : Date.now(), createdBy: old ? old.createdBy : (currentUser ? currentUser.email : null), updatedAt: old ? Date.now() : undefined };
+      const ok = await kasmSaveEntry(rec).then(() => true).catch(() => false);
+      if (!ok) return err('Gagal menyimpan, coba lagi.');
+      if (old) Object.assign(old, rec); else kasmList.unshift(rec);
+      kasmList.sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || '') || (b.createdAt || 0) - (a.createdAt || 0));
+      const jenis = f.jenis; kasmEditId = null; kasmForm = kasmBlankForm(); kasmForm.jenis = jenis; kasmForm.rekening = f.rekening;
+      showToast('Catatan arus kas disimpan.'); renderKasMandiri();
+    });
+    if ($('km-cancel')) $('km-cancel').addEventListener('click', () => { kasmEditId = null; kasmForm = kasmBlankForm(); renderKasMandiri(); });
+    $('km-saldo-toggle').addEventListener('click', () => { kasmShowSaldo = !kasmShowSaldo; renderKasMandiri(); });
+    if ($('km-saldo-save')) $('km-saldo-save').addEventListener('click', async () => {
+      const s = {}; document.querySelectorAll('.km-saldo-in').forEach(i => { s[i.dataset.rek] = Math.round(Number(i.value) || 0); });
+      await window.storage.set('kasm-saldo-awal', JSON.stringify(s), true); kasmSaldoAwal = s; kasmShowSaldo = false; showToast('Saldo awal disimpan.'); renderKasMandiri();
+    });
+    $('km-f-bulan').addEventListener('change', e => { kasmMonth = e.target.value; renderKasMandiri(); });
+    $('km-f-jenis').addEventListener('change', e => { kasmFilterJenis = e.target.value; renderKasMandiri(); });
+    $('km-f-kat').addEventListener('change', e => { kasmFilterKat = e.target.value; renderKasMandiri(); });
+    $('km-f-q').addEventListener('change', e => { kasmSearch = e.target.value; renderKasMandiri(); });
+    $('km-excel').addEventListener('click', () => {
+      if (!window.XLSX) { showToast('Modul Excel belum siap.'); return; }
+      const rows = kasmList.filter(e => kasmMonth === 'semua' || (e.tanggal || '').startsWith(kasmMonth));
+      const aoa = [['Tanggal', 'Jenis', 'Kategori', 'Rekening', 'Ke rekening', 'Masuk', 'Keluar', 'Keterangan']];
+      rows.slice().sort((a, b) => a.tanggal.localeCompare(b.tanggal)).forEach(e => aoa.push([e.tanggal, e.jenis, e.jenis === 'transfer' ? 'Transfer' : kasmKatName(e.kategoriId), kasmRekLabel(e.rekening), e.rekeningTujuan ? kasmRekLabel(e.rekeningTujuan) : '', e.jenis === 'masuk' ? e.nominal : '', e.jenis === 'keluar' ? e.nominal : '', e.keterangan || '']));
+      const sa = kasmSaldoRek(); const aoa2 = [['Rekening', 'Saldo awal', 'Masuk', 'Keluar', 'Transfer masuk', 'Transfer keluar', 'Saldo']].concat(KASM_REKENING().map(a => [a.label, sa[a.id].awal, sa[a.id].masuk, sa[a.id].keluar, sa[a.id].trIn, sa[a.id].trOut, sa[a.id].saldo]));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Arus Kas Mandiri'); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa2), 'Saldo Rekening');
+      XLSX.writeFile(wb, 'arus-kas-mandiri-' + kasmMonth + '.xlsx');
+    });
+    document.querySelectorAll('.km-edit').forEach(b => b.addEventListener('click', () => {
+      const e = kasmList.find(x => x.id === b.dataset.id); if (!e) return;
+      kasmEditId = e.id; kasmForm = { tanggal: e.tanggal, jenis: e.jenis, kategoriId: e.kategoriId || '', nominal: String(e.nominal), rekening: e.rekening, rekeningTujuan: e.rekeningTujuan || BANK_ACCOUNTS[0].id, keterangan: e.keterangan || '' };
+      renderKasMandiri(); window.scrollTo({ top: 0, behavior: 'smooth' });
+    }));
+    document.querySelectorAll('.km-del').forEach(b => b.addEventListener('click', async () => {
+      const e = kasmList.find(x => x.id === b.dataset.id); if (!e) return;
+      if (!confirm(`Hapus catatan ${e.jenis === 'transfer' ? 'transfer' : kasmKatName(e.kategoriId)} ${rupiah(e.nominal)} (${e.tanggal})?`)) return;
+      await window.storage.delete('kasm:' + e.id, true); kasmList = kasmList.filter(x => x.id !== e.id); if (kasmEditId === e.id) { kasmEditId = null; kasmForm = kasmBlankForm(); }
+      showToast('Catatan dihapus.'); renderKasMandiri();
+    }));
+    $('km-kat-add').addEventListener('click', async () => {
+      const nama = $('km-kat-nama').value.trim(); if (!nama) { showToast('Isi nama kategori.'); return; }
+      const arah = $('km-kat-arah').value;
+      if (kasmKat.some(c => c.arah === arah && c.nama.toLowerCase() === nama.toLowerCase())) { showToast('Kategori itu sudah ada.'); return; }
+      const c = { id: uid(), nama, arah, createdAt: Date.now() }; await kasmSaveKat(c); kasmKat.push(c); showToast('Kategori ditambahkan.'); renderKasMandiri();
+    });
+    document.querySelectorAll('.km-kat-edit').forEach(b => b.addEventListener('click', async () => {
+      const c = kasmKat.find(x => x.id === b.dataset.id); if (!c) return;
+      const nama = prompt('Nama kategori:', c.nama); if (nama == null || !nama.trim()) return;
+      let arah = c.arah;
+      if (!kasmList.some(e => e.kategoriId === c.id)) { const a = prompt('Untuk uang masuk atau keluar? Ketik "masuk" atau "keluar":', c.arah); if (a && /^(masuk|keluar)$/i.test(a.trim())) arah = a.trim().toLowerCase(); }
+      c.nama = nama.trim(); c.arah = arah; await kasmSaveKat(c); showToast('Kategori diperbarui.'); renderKasMandiri();
+    }));
+    document.querySelectorAll('.km-kat-del').forEach(b => b.addEventListener('click', async () => {
+      const c = kasmKat.find(x => x.id === b.dataset.id); if (!c) return;
+      const n = kasmList.filter(e => e.kategoriId === c.id).length;
+      if (n) { showToast(`Kategori "${c.nama}" dipakai ${n} catatan, tidak bisa dihapus. Ganti nama saja, atau ubah kategori catatannya dulu.`); return; }
+      if (!confirm(`Hapus kategori "${c.nama}"?`)) return;
+      await window.storage.delete('kasm-kat:' + c.id, true); kasmKat = kasmKat.filter(x => x.id !== c.id); showToast('Kategori dihapus.'); renderKasMandiri();
+    }));
+  }
+
   function renderKoreksiKas() {
     const aktif = kasKoreksiAktif();
     const totalKoreksi = computeKoreksiKasTotal();
@@ -9717,7 +9917,7 @@ window.storage = {
       appName: 'LAPSTORE',
       exportedAt: new Date().toISOString(),
       storeName: document.getElementById('bk-storename').value || 'Toko Saya',
-      txns, services, bebanList, closings, utangList, utangPayments, modalEntries, kasKoreksi, manualTagihan, pricelistData,
+      txns, services, bebanList, closings, utangList, utangPayments, modalEntries, kasKoreksi, manualTagihan, pricelistData, kasMandiri: { kategori: kasmKat, catatan: kasmList, saldoAwal: kasmSaldoAwal },
     };
   }
 
@@ -9938,6 +10138,11 @@ window.storage = {
     (backup.utangPayments || []).forEach(p => jobs.push(saveUtangPayment(p)));
     (backup.modalEntries || []).forEach(m => jobs.push(saveModalEntry(m)));
     (backup.kasKoreksi || []).forEach(k => jobs.push(saveKasKoreksi(k)));
+    if (backup.kasMandiri) {
+      (backup.kasMandiri.kategori || []).forEach(c => jobs.push(kasmSaveKat(c)));
+      (backup.kasMandiri.catatan || []).forEach(e => jobs.push(kasmSaveEntry(e)));
+      if (backup.kasMandiri.saldoAwal) jobs.push(window.storage.set('kasm-saldo-awal', JSON.stringify(backup.kasMandiri.saldoAwal), true));
+    }
     (backup.manualTagihan || []).forEach(m => jobs.push(saveManualTagihanItem(m)));
     if (backup.pricelistData && typeof backup.pricelistData === 'object') {
       Object.entries(backup.pricelistData).forEach(([key, val]) => {
@@ -10022,6 +10227,7 @@ window.storage = {
     await loadDeletedStokNames();
       await loadStokStatus();
     await loadTransferRekening();
+    await loadKasMandiri();
     renderBody();
   }
 
@@ -11277,7 +11483,7 @@ window.storage = {
 
   // ---------- REFRESH DATA (agar transaksi dari user lain ikut muncul) ----------
   let isRefreshing = false;
-  const REFRESH_UNSAFE_TABS = ['pembelian', 'penjualan', 'produksi', 'service', 'laporan', 'cari', 'stok', 'migrasi'];
+  const REFRESH_UNSAFE_TABS = ['pembelian', 'penjualan', 'produksi', 'service', 'laporan', 'cari', 'stok', 'migrasi', 'kasmandiri'];
   async function refreshData(manual) {
     if (isRefreshing) return;
     const isUnsafe = REFRESH_UNSAFE_TABS.includes(activeTab) || !!editingTxnId || modalSlot.innerHTML.trim() !== '';
@@ -11447,6 +11653,7 @@ window.storage = {
       loadDeletedStokNames(),
       loadStokStatus(),
       loadTransferRekening(),
+      loadKasMandiri(),
     ]);
     renderTabs();
     renderBody();
