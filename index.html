@@ -6359,16 +6359,22 @@ window.storage = {
     wireServiceBulkDeleteBar(() => { renderService(); });
   }
 
-  function svcCompletedAt(s) {
+  // Tanggal selesai (status Selesai) service.
+  function svcSelesaiAt(s) {
     const h = (s.history || []).slice().reverse().find(x => x.status === 'diambil');
     return (h && h.at) || s.updatedAt || s.createdAt;
+  }
+  // Tanggal pencatatan service di laporan: uang dianggap masuk saat LUNAS. Kalau sudah ada tanggal bayar
+  // (paidAt, dicatat saat "Tandai lunas"), bulan laporan mengikuti tanggal bayar; selain itu tanggal selesai.
+  function svcCompletedAt(s) {
+    return (s.paid !== false && s.paidAt) ? s.paidAt : svcSelesaiAt(s);
   }
   // Keterangan tanggal bayar. Laporan service dihitung per bulan SELESAI, bukan bulan bayar.
   function svcPaidNoteHtml(s) {
     if (s.paid === false || !s.paidAt) return '';
     const bln = ts => new Date(ts).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
-    const beda = svcMonthKey(s.paidAt) !== svcMonthKey(svcCompletedAt(s));
-    return ` <span class="lbl" style="font-weight:500;">&middot; dibayar ${new Date(s.paidAt).toLocaleDateString('id-ID')}${beda ? ' &mdash; tetap dihitung bulan ' + bln(svcCompletedAt(s)) : ''}</span>`;
+    const beda = svcMonthKey(s.paidAt) !== svcMonthKey(svcSelesaiAt(s));
+    return ` <span class="lbl" style="font-weight:500;">&middot; dibayar ${new Date(s.paidAt).toLocaleDateString('id-ID')}${beda ? ' (selesai ' + new Date(svcSelesaiAt(s)).toLocaleDateString('id-ID') + ') &mdash; dihitung di bulan ' + bln(s.paidAt) : ''}</span>`;
   }
   function svcMonthKey(ts) {
     const d = new Date(ts);
@@ -6923,12 +6929,14 @@ window.storage = {
     if (!s || !s.linkedTxnId) return;
     const t = txns.find(x => x.id === s.linkedTxnId);
     try {
-      if (t) { t.paid = true; await saveTxn(t); }
+      const now = Date.now();
+      // Uang masuk saat lunas: pendapatan service dicatat di bulan pembayaran (Laba Rugi, Riwayat, Kas).
+      if (t) { t.paid = true; t.createdAt = now; await saveTxn(t); }
       s.paid = true;
-      s.paidAt = Date.now(); // tanggal bayar; bulan laporan tetap mengikuti tanggal selesai service
+      s.paidAt = now;
       await saveService(s);
       renderService();
-      showToast('Service ditandai lunas. Tetap dihitung di bulan selesai service.');
+      showToast('Service ditandai lunas. Pendapatan dihitung di bulan pembayaran ini.');
     } catch (e) {
       console.error(e);
       showToast('Gagal memperbarui status, coba lagi.');
