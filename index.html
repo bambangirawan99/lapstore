@@ -675,6 +675,7 @@ window.storage = {
   let riwayatMonth = 'semua';
   let riwayatSearchQuery = '';
   let riwayatKat = 'semua'; // sub-filter kategori kode barang di Riwayat > Penjualan
+  let riwayatAccMode = 'semua'; // sub-filter ACC di Riwayat > Penjualan: semua | saja (penjualan ACC tanpa bonus) | bonus (bonus ACC dari penjualan laptop)
   let riwayatKatBeli = 'semua'; // sama, untuk Riwayat > Pembelian
   let riwayatSortBy = 'tanggal'; // tanggal | hasil | nama
   let riwayatSortDir = 'desc'; // desc = terbaru/terbesar/Z-A, asc = terlama/terkecil/A-Z
@@ -3778,7 +3779,15 @@ window.storage = {
         }).join('')}</div>`;
       }
       const selKat = isJual ? riwayatKat : riwayatKatBeli;
-      const lines = selKat !== 'semua' ? linesAll.filter(l => l.kat === selKat) : linesAll;
+      let lines = selKat !== 'semua' ? linesAll.filter(l => l.kat === selKat) : linesAll;
+      let accBar = '';
+      if (isJual && selKat === 'acc') {
+        const nBonus = lines.filter(l => l.it.bonus).length, nSaja = lines.length - nBonus;
+        const ab = (key, label, n) => `<div class="bk-chip ${riwayatAccMode === key ? 'active' : ''}" data-ra="${key}">${label} &middot; ${n}</div>`;
+        accBar = `<div class="bk-filter" style="margin:-4px 0 12px;">${ab('semua', 'Semua ACC', lines.length)}${ab('saja', 'Penjualan ACC saja', nSaja)}${ab('bonus', 'Bonus penjualan laptop', nBonus)}</div>`;
+        if (riwayatAccMode === 'bonus') lines = lines.filter(l => l.it.bonus); else if (riwayatAccMode === 'saja') lines = lines.filter(l => !l.it.bonus);
+      }
+      katBar += accBar;
       if (!lines.length) return katBar + `<div class="bk-empty">Tidak ada ${isJual ? 'penjualan' : 'pembelian'} pada kategori ini di periode ini.</div>`;
       const owner = isOwner();
       const cats = STOK_KAT.filter(k => lines.some(l => l.kat === k.key));
@@ -4039,7 +4048,8 @@ window.storage = {
     if (dlLrBtn) dlLrBtn.addEventListener('click', () => downloadLabaRugi(riwayatMonth, byMonth, masuk, keluar, hppBulan, labaKotorBulan));
     const dlLrExcelBtn = document.getElementById('bk-download-lr-excel');
     if (dlLrExcelBtn) dlLrExcelBtn.addEventListener('click', () => downloadLabaRugiExcel(riwayatMonth, byMonth, masuk, keluar, hppBulan, labaKotorBulan));
-    bodyEl.querySelectorAll('.bk-chip[data-rk]').forEach(c => c.addEventListener('click', () => { if (riwayatFilter === 'pembelian') riwayatKatBeli = c.dataset.rk; else riwayatKat = c.dataset.rk; renderRiwayat(); }));
+    bodyEl.querySelectorAll('.bk-chip[data-ra]').forEach(c => c.addEventListener('click', () => { riwayatAccMode = c.dataset.ra; renderRiwayat(); }));
+    bodyEl.querySelectorAll('.bk-chip[data-rk]').forEach(c => c.addEventListener('click', () => { if (riwayatFilter === 'pembelian') riwayatKatBeli = c.dataset.rk; else { riwayatKat = c.dataset.rk; riwayatAccMode = 'semua'; } renderRiwayat(); }));
     bodyEl.querySelectorAll('.bk-chip[data-f]').forEach(c => c.addEventListener('click', () => { riwayatFilter = c.dataset.f; selectedTxnIds.clear(); renderRiwayat(); }));
     bodyEl.querySelectorAll('.bk-list-row-wrap').forEach(w => {
       const id = w.dataset.txn;
