@@ -7301,7 +7301,7 @@ window.storage = {
       </div>
     ` : `
       ${s.kodeService ? `<div class="mono" style="display:inline-block; font-size:11px; font-weight:700; color:var(--accent3-ink); background:var(--accent3-bg); padding:3px 9px; border-radius:6px; margin-bottom:6px;">${escapeAttr(s.kodeService)}</div>` : ''}
-      <div class="nm">${s.customerName} &middot; ${s.device}</div>
+      <div class="nm">${s.customerName}${s.customerPhone ? ' ' + escapeAttr(s.customerPhone) : ''} &middot; ${s.device}</div>
       <div class="sub">${s.complaint}${s.accessories ? ' &middot; Kelengkapan: '+s.accessories : ''}</div>
       <div class="sub">${new Date(s.createdAt).toLocaleDateString('id-ID')}${auditNoteHtml(s)}</div>
     `;
