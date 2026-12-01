@@ -6363,6 +6363,13 @@ window.storage = {
     const h = (s.history || []).slice().reverse().find(x => x.status === 'diambil');
     return (h && h.at) || s.updatedAt || s.createdAt;
   }
+  // Keterangan tanggal bayar. Laporan service dihitung per bulan SELESAI, bukan bulan bayar.
+  function svcPaidNoteHtml(s) {
+    if (s.paid === false || !s.paidAt) return '';
+    const bln = ts => new Date(ts).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+    const beda = svcMonthKey(s.paidAt) !== svcMonthKey(svcCompletedAt(s));
+    return ` <span class="lbl" style="font-weight:500;">&middot; dibayar ${new Date(s.paidAt).toLocaleDateString('id-ID')}${beda ? ' &mdash; tetap dihitung bulan ' + bln(svcCompletedAt(s)) : ''}</span>`;
+  }
   function svcMonthKey(ts) {
     const d = new Date(ts);
     return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0');
@@ -6918,9 +6925,10 @@ window.storage = {
     try {
       if (t) { t.paid = true; await saveTxn(t); }
       s.paid = true;
+      s.paidAt = Date.now(); // tanggal bayar; bulan laporan tetap mengikuti tanggal selesai service
       await saveService(s);
       renderService();
-      showToast('Tagihan service ditandai lunas.');
+      showToast('Service ditandai lunas. Tetap dihitung di bulan selesai service.');
     } catch (e) {
       console.error(e);
       showToast('Gagal memperbarui status, coba lagi.');
@@ -7232,7 +7240,7 @@ window.storage = {
       const isLunas = s.paid !== false;
       const isEditingTxn = editingServiceTxnId === s.id;
       actionHtml = `
-        <div class="bk-svc-detail"><span class="lbl">Biaya final:</span> ${rupiah(s.biayaFinal)}${s.dpAmount ? ` &middot; <span class="lbl">DP:</span> ${rupiah(s.dpAmount)} &middot; <span class="lbl">Sisa:</span> ${rupiah(sisa)}` : ''}${s.parts && s.parts.some(p=>p.name) ? ` &middot; <span class="lbl">Sparepart:</span> ${svcPartsListText(s)}` : ''}${s.vendorBiaya ? ` &middot; <span class="lbl">Vendor:</span> ${rupiah(s.vendorBiaya)}${s.vendorNama?' ('+s.vendorNama+')':''}` : ''} <span class="bk-badge ${isLunas?'lunas':'belum'}">${isLunas?'Lunas':'Tercatat di Tagihan'}</span></div>
+        <div class="bk-svc-detail"><span class="lbl">Biaya final:</span> ${rupiah(s.biayaFinal)}${s.dpAmount ? ` &middot; <span class="lbl">DP:</span> ${rupiah(s.dpAmount)} &middot; <span class="lbl">Sisa:</span> ${rupiah(sisa)}` : ''}${s.parts && s.parts.some(p=>p.name) ? ` &middot; <span class="lbl">Sparepart:</span> ${svcPartsListText(s)}` : ''}${s.vendorBiaya ? ` &middot; <span class="lbl">Vendor:</span> ${rupiah(s.vendorBiaya)}${s.vendorNama?' ('+s.vendorNama+')':''}` : ''} <span class="bk-badge ${isLunas?'lunas':'belum'}">${isLunas?'Lunas':'Tercatat di Tagihan'}</span>${svcPaidNoteHtml(s)}</div>
         ${!isLunas ? `<div class="bk-stok-note" style="margin:0 0 10px;">Sisa ${rupiah(sisa)} sudah otomatis tercatat di tab Tagihan begitu status ini aktif &mdash; tidak perlu catat manual lagi.</div>` : ''}
         ${svcProfitBreakdownHtml(s, hppData)}
         ${isEditingTxn ? svcEditTxnFormHtml(s) : ''}
@@ -7244,7 +7252,7 @@ window.storage = {
     } else if (s.status === 'diambil') {
       const sisa = Math.max(0, (Number(s.biayaFinal)||0) - (Number(s.dpAmount)||0));
       const isEditingTxn = editingServiceTxnId === s.id;
-      actionHtml = `<div class="bk-svc-detail"><span class="lbl">Biaya final:</span> ${rupiah(s.biayaFinal)}${s.dpAmount ? ` &middot; <span class="lbl">DP:</span> ${rupiah(s.dpAmount)} &middot; <span class="lbl">Sisa:</span> ${rupiah(sisa)}` : ''} &middot; <span class="bk-badge ${s.paid===false?'belum':'lunas'}">${s.paid===false?(s.dpAmount?'Sisa belum lunas':'Belum lunas'):'Lunas'}</span>${s.parts && s.parts.some(p=>p.name) ? `<br/><span class="lbl">Sparepart:</span> ${svcPartsListText(s)}` : ''}${s.vendorBiaya ? `<br/><span class="lbl">Vendor:</span> ${rupiah(s.vendorBiaya)}${s.vendorNama?' ('+s.vendorNama+')':''}` : ''}</div>
+      actionHtml = `<div class="bk-svc-detail"><span class="lbl">Biaya final:</span> ${rupiah(s.biayaFinal)}${s.dpAmount ? ` &middot; <span class="lbl">DP:</span> ${rupiah(s.dpAmount)} &middot; <span class="lbl">Sisa:</span> ${rupiah(sisa)}` : ''} &middot; <span class="bk-badge ${s.paid===false?'belum':'lunas'}">${s.paid===false?(s.dpAmount?'Sisa belum lunas':'Belum lunas'):'Lunas'}</span>${svcPaidNoteHtml(s)}${s.parts && s.parts.some(p=>p.name) ? `<br/><span class="lbl">Sparepart:</span> ${svcPartsListText(s)}` : ''}${s.vendorBiaya ? `<br/><span class="lbl">Vendor:</span> ${rupiah(s.vendorBiaya)}${s.vendorNama?' ('+s.vendorNama+')':''}` : ''}</div>
         ${svcProfitBreakdownHtml(s, hppData)}
         ${isEditingTxn ? svcEditTxnFormHtml(s) : ''}
         <div class="bk-svc-actions">
