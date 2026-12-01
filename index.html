@@ -6376,6 +6376,13 @@ window.storage = {
     const beda = svcMonthKey(s.paidAt) !== svcMonthKey(svcSelesaiAt(s));
     return ` <span class="lbl" style="font-weight:500;">&middot; dibayar ${new Date(s.paidAt).toLocaleDateString('id-ID')}${beda ? ' (selesai ' + new Date(svcSelesaiAt(s)).toLocaleDateString('id-ID') + ') &mdash; dihitung di bulan ' + bln(s.paidAt) : ''}</span>`;
   }
+  // Langkah "Lunas" di garis waktu kartu service: waktu saat tombol Tandai lunas ditekan (paidAt).
+  // Service yang lunas sejak selesai (belum punya paidAt) ditampilkan lunas pada waktu Selesai.
+  function svcLunasTimelineItem(s) {
+    if (s.paid === false || s.status !== 'diambil') return [];
+    const at = s.paidAt || svcSelesaiAt(s);
+    return [`Lunas &middot; ${new Date(at).toLocaleString('id-ID')}`];
+  }
   function svcMonthKey(ts) {
     const d = new Date(ts);
     return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0');
@@ -7322,7 +7329,7 @@ window.storage = {
       ${svcDpBlockHtml(s)}
       ${actionHtml}
       ${waBtn ? `<div class="bk-svc-actions">${waBtn}</div>` : ''}
-      <div class="bk-svc-timeline">${(s.history||[]).map(h => `${serviceStatusLabel(h.status)} &middot; ${new Date(h.at).toLocaleString('id-ID')}`).join(' &rarr; ')}</div>`;
+      <div class="bk-svc-timeline">${(s.history||[]).map(h => `${serviceStatusLabel(h.status)} &middot; ${new Date(h.at).toLocaleString('id-ID')}`).concat(svcLunasTimelineItem(s)).join(' &rarr; ')}</div>`;
         if (s.status === 'diambil') return inner;
         return `<details class="bk-svc-more" data-id="${s.id}" ${svcOpenIds.has(s.id) ? 'open' : ''}><summary>Uang muka, biaya &amp; proses service</summary>${inner}</details>`;
       })()}
