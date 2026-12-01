@@ -7316,6 +7316,7 @@ window.storage = {
         <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px;">
           ${badge}
           <div class="bk-svc-row-actions">
+            ${!isEditingDetail ? `<div class="bk-icon-btn svc-copy-btn" data-id="${s.id}" title="Salin teks: srv keluhan - nama nomor HP">&#10063;</div>` : ''}
             ${!isEditingDetail ? `<div class="bk-icon-btn svc-edit-detail-btn" data-id="${s.id}" title="Edit info pelanggan/perangkat">&#9998;</div>` : ''}
             <div class="bk-icon-btn danger svc-del-btn" data-id="${s.id}" title="Hapus data service">&times;</div>
           </div>
@@ -7411,6 +7412,18 @@ window.storage = {
 
     list.querySelectorAll('details.bk-svc-more').forEach(d => d.addEventListener('toggle', () => {
       if (d.open) svcOpenIds.add(d.dataset.id); else svcOpenIds.delete(d.dataset.id);
+    }));
+    list.querySelectorAll('.svc-copy-btn').forEach(b => b.addEventListener('click', async () => {
+      const s = services.find(x => x.id === b.dataset.id);
+      if (!s) return;
+      const text = `srv ${(s.complaint || '').trim()} - ${(s.customerName || '').trim()}${s.customerPhone ? ' ' + String(s.customerPhone).trim() : ''}`;
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (e) {
+        const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (_) {} ta.remove();
+      }
+      showToast('Tersalin: ' + text);
     }));
     list.querySelectorAll('.svc-edit-detail-btn').forEach(b => b.addEventListener('click', () => {
       editingServiceDetailId = b.dataset.id;
