@@ -6664,24 +6664,26 @@ window.storage = {
     const out = [];
     wb.SheetNames.forEach(sn => {
       const aoa = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' });
-      let hi = aoa.findIndex(r => r.some(c => /^harga$/i.test(String(c).trim())) && r.some(c => /^laba$/i.test(String(c).trim())));
+      const isHdr = r => r.some(c => /^(harga|total\s*bayar)$/i.test(String(c).replace(/\s+/g, ' ').trim())) && r.some(c => /^laba$/i.test(String(c).trim()));
+      let hi = aoa.findIndex(isHdr);
       while (hi >= 0 && hi < aoa.length) {
         const hdr = aoa[hi].map(c => String(c).toLowerCase().replace(/\s+/g, ' ').trim());
         const col = f => hdr.findIndex(f);
         const cNama = col(h => h === 'nama'), cTel = col(h => /telp|hp|phone/.test(h)), cBayar = col(h => /pembayar/.test(h)), cNota = col(h => /nota/.test(h)),
-              cHarga = col(h => h === 'harga'), cSp = col(h => /sparepart/.test(h)), cLaba = col(h => h === 'laba'), cKet = col(h => /ket|jenis/.test(h));
+              cHarga = col(h => h === 'harga' || h === 'total bayar'), cSp = col(h => /sparepart|spp\/vendor|spp/.test(h)), cLaba = col(h => h === 'laba'), cKet = col(h => /^ket/.test(h) || /jenis/.test(h));
+        const cTglBayar = col(h => /tanggal.*pembayar|pembayar.*tanggal/.test(h));
         for (let i = hi + 1; i < aoa.length; i++) {
           const r = aoa[i];
-          if (r.some(c => /^harga$/i.test(String(c).trim())) && r.some(c => /^laba$/i.test(String(c).trim()))) { hi = i; break; }
+          if (isHdr(r)) { hi = i; break; }
           const harga = cHarga >= 0 ? crossNum(r[cHarga]) : 0, laba = cLaba >= 0 ? crossNum(r[cLaba]) : 0;
           const nama = cNama >= 0 ? String(r[cNama] || '').trim() : '';
-          const tgl = crossDate(cBayar >= 0 && r[cBayar] !== '' ? r[cBayar] : (cNota >= 0 ? r[cNota] : ''));
+          const tgl = crossDate(cTglBayar >= 0 && r[cTglBayar] !== '' ? r[cTglBayar] : (cBayar >= 0 && r[cBayar] !== '' ? r[cBayar] : (cNota >= 0 ? r[cNota] : '')));
           if (!nama || !tgl || (!harga && !laba)) { if (i === aoa.length - 1) hi = -1; continue; }
           out.push({ nama, phone: crossPhone(cTel >= 0 ? r[cTel] : ''), tgl, harga, spare: cSp >= 0 ? crossNum(r[cSp]) : 0, laba, ket: cKet >= 0 ? String(r[cKet] || '') : '' });
           if (i === aoa.length - 1) hi = -1;
         }
         if (hi === aoa.length - 1 || hi < 0) break;
-        if (!aoa.slice(hi + 1).some(r => r.some(c => /^harga$/i.test(String(c).trim())))) break;
+        if (!aoa.slice(hi + 1).some(isHdr)) break;
       }
     });
     return out;
@@ -6692,13 +6694,49 @@ window.storage = {
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     return window.pdfjsLib;
   }
+  // Sheet format baru: NO | Nama | No Telp | Tanggal Pembayaran | Ket | Metode | TOTAL BAYAR | SPP/VENDOR/DLL | LABA
+  function crossParsePdfBaru(items, out) {
+    const hdrY = Math.min(...items.filter(i => /^(?:TOTAL\s+)?BAYAR$/i.test(i.s)).map(i => i.y));
+    const hB = items.find(i => /^(?:TOTAL\s+)?BAYAR$/i.test(i.s) && i.y === hdrY), hS = items.find(i => /^SPP\/VENDOR/i.test(i.s) && Math.abs(i.y - hdrY) < 5), hL = items.find(i => /^LABA$/i.test(i.s) && Math.abs(i.y - hdrY) < 5);
+    const cols = [['harga', hB.x + hB.w], ['spare', hS.x + hS.w], ['laba', hL.x + hL.w]];
+    const isAmt = i => /^-?\s?Rp\s?[\d.,]+$/i.test(i.s);
+    const body = items.filter(i => i.y < hdrY - 1);
+    const lines = [];
+    body.slice().sort((a, b) => b.y - a.y || a.x - b.x).forEach(it => { const L = lines.find(l => Math.abs(l.y - it.y) <= 3.5); if (L) L.it.push(it); else lines.push({ y: it.y, it: [it] }); });
+    const rows = [];
+    lines.forEach(L => {
+      L.it.sort((a, b) => a.x - b.x);
+      const t = L.it.filter(i => !isAmt(i));
+      const di = t.findIndex(i => /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(i.s)); if (di < 0) return;
+      const tgl = crossDate(t[di].s);
+      const pi = t.findIndex(i => /^\d{8,14}$/.test(i.s));
+      const first = t[0] && /^\d{1,4}$/.test(t[0].s) ? 1 : 0;
+      const nama = t.slice(first, pi >= 0 && pi < di ? pi : di).map(i => i.s).join(' ').trim();
+      const phone = pi >= 0 && pi < di ? t[pi].s : '';
+      const ket = t.slice(di + 1).map(i => i.s).filter(s => !/^(MAS|KAK)\b/i.test(s) && !/^(MAS|KAK) /i.test(s)).join(' ').replace(/\s+/g, ' ').trim();
+      rows.push({ y: L.y, r: { nama, phone: crossPhone(phone), tgl, harga: 0, spare: 0, laba: 0, ket: ket.slice(0, 90) } });
+    });
+    if (!rows.length) return;
+    // nominal terpisah dari barisnya (tinggi baris bisa beda): pasangkan ke baris terdekat, kolom dari tepi kanan terdekat
+    lines.forEach(L => L.it.filter(isAmt).forEach(a => {
+      let best = null, bd = 1e9; rows.forEach(R => { const d = Math.abs(R.y - a.y); if (d < bd) { bd = d; best = R; } });
+      if (!best || bd > 14) return;
+      const right = a.x + a.w; let col = cols[0], cd = 1e9; cols.forEach(c => { const d = Math.abs(c[1] - right); if (d < cd) { cd = d; col = c; } });
+      const v = (/^-/.test(a.s) ? -1 : 1) * (parseInt(a.s.replace(/[^\d]/g, ''), 10) || 0);
+      best.r[col[0]] += v;
+    }));
+    rows.forEach(R => out.push(R.r));
+  }
   async function crossParsePdf(buf) {
     const lib = await crossLoadPdfJs();
     const pdf = await lib.getDocument({ data: buf }).promise;
     const out = [];
     for (let p = 1; p <= pdf.numPages; p++) {
       const tc = await (await pdf.getPage(p)).getTextContent();
-      const items = tc.items.filter(it => it.str && it.str.trim()).map(it => ({ s: it.str.trim(), x: it.transform[4], y: it.transform[5] }));
+      const items = tc.items.filter(it => it.str && it.str.trim()).map(it => ({ s: it.str.trim(), x: it.transform[4], w: it.width || 0, y: it.transform[5] }));
+      // Format baru sheet: kolom TOTAL BAYAR | SPP/VENDOR/DLL | LABA (satu tanggal pembayaran dd/mm/yy)
+      const hBayar = items.filter(i => /^(?:TOTAL\s+)?BAYAR$/i.test(i.s)), hSpp = items.find(i => /^SPP\/VENDOR/i.test(i.s)), hLaba = items.find(i => /^LABA$/i.test(i.s));
+      if (hBayar.length && hSpp && hLaba) { crossParsePdfBaru(items, out); continue; }
       items.sort((a, b) => b.y - a.y || a.x - b.x);
       const lines = [];
       items.forEach(it => { const L = lines.find(l => Math.abs(l.y - it.y) <= 3.5); if (L) L.it.push(it); else lines.push({ y: it.y, it: [it] }); });
@@ -6771,7 +6809,7 @@ window.storage = {
   function crossHtml() {
     const st = crossState;
     const upload = `<div class="bk-section-title">Crosscek dengan Google Sheet</div>
-      <div class="bk-stok-note" style="margin-bottom:10px;">Unggah file sheet service (PDF atau Excel) lalu aplikasi mencocokkannya dengan data service. Pencocokan lewat nomor HP (cadangan: nama + harga), lalu membandingkan Harga &harr; Biaya Final, Biaya Sparepart &harr; HPP, dan Laba &harr; Keuntungan. Data tidak diubah &mdash; hanya dibandingkan.</div>
+      <div class="bk-stok-note" style="margin-bottom:10px;">Unggah file sheet service (PDF atau Excel) lalu aplikasi mencocokkannya dengan data service. Pencocokan lewat nomor HP (cadangan: nama + harga), lalu membandingkan Total Bayar &harr; Total Jasa Service ke Konsumen, SPP/Vendor/DLL &harr; Total HPP (Sparepart + Vendor), dan Laba &harr; Total Keuntungan Service. Data tidak diubah &mdash; hanya dibandingkan.</div>
       <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px;">
         <input type="file" id="bk-cross-file" accept=".pdf,.xlsx,.xls,.csv" />
         ${st.busy ? '<span style="font-size:12.5px;">Membaca file...</span>' : ''}
@@ -6805,12 +6843,12 @@ window.storage = {
     return upload + `<div class="bk-stok-note" style="margin-bottom:8px;"><b>${escapeAttr(st.fileName)}</b> &middot; ${st.rows.length} baris sheet${period ? ' &middot; periode ' + fmtD(period[0]) + ' s/d ' + fmtD(period[1]) : ''}. Total di bawah membandingkan seluruh sheet dengan seluruh service aplikasi pada periode itu (termasuk yang hanya ada di salah satu sisi).</div>
       <div style="overflow-x:auto; margin-bottom:12px;"><table style="width:100%; border-collapse:collapse; min-width:520px;"><thead><tr><th style="${th} text-align:left;"></th><th style="${th}">Sheet</th><th style="${th}">Aplikasi</th><th style="${th}">Selisih</th></tr></thead><tbody>
         <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Jumlah service</td><td style="${td}">${sh.n}</td><td style="${td}">${ap.n}</td><td style="${td} color:${sh.n === ap.n ? 'var(--money-in)' : 'var(--money-out)'}; font-weight:700;">${sh.n - ap.n}</td></tr>
-        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Harga &harr; Biaya Final</td>${sel(sh.h, ap.h)}</tr>
-        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Biaya Sparepart &harr; HPP</td>${sel(sh.s, ap.s)}</tr>
-        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Laba &harr; Keuntungan</td>${sel(sh.l, ap.l)}</tr></tbody></table></div>
+        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Total Bayar &harr; Total Jasa Service ke Konsumen</td>${sel(sh.h, ap.h)}</tr>
+        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">SPP/Vendor/DLL &harr; Total HPP (Sparepart + Vendor)</td>${sel(sh.s, ap.s)}</tr>
+        <tr><td style="padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);">Laba &harr; Total Keuntungan Service</td>${sel(sh.l, ap.l)}</tr></tbody></table></div>
       <div class="bk-filter" id="bk-cross-chips" style="margin-bottom:10px;">${chips.map(c => `<div class="bk-chip ${fl === c[0] ? 'active' : ''}" data-cf="${c[0]}">${c[1]} &middot; ${c[2]}</div>`).join('')}</div>
       <div style="margin-bottom:10px;"><button class="bk-btn" id="bk-cross-xls" type="button">Unduh hasil crosscek (Excel)</button></div>
-      <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; min-width:560px;"><thead><tr><th style="${th} text-align:left;">Pelanggan</th><th style="${th}">Harga (sheet / app)</th><th style="${th}">Sparepart / HPP</th><th style="${th}">Laba / Untung</th></tr></thead><tbody>${rowsHtml || `<tr><td colspan="4" class="bk-empty">Tidak ada baris pada filter ini.</td></tr>`}</tbody></table></div>`;
+      <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; min-width:560px;"><thead><tr><th style="${th} text-align:left;">Pelanggan</th><th style="${th}">Total bayar / Jasa konsumen (sheet / app)</th><th style="${th}">SPP/Vendor / HPP</th><th style="${th}">Laba / Untung</th></tr></thead><tbody>${rowsHtml || `<tr><td colspan="4" class="bk-empty">Tidak ada baris pada filter ini.</td></tr>`}</tbody></table></div>`;
   }
   function wireCrossEvents() {
     const f = document.getElementById('bk-cross-file');
@@ -6822,7 +6860,7 @@ window.storage = {
         let rows;
         if (/\.pdf$/i.test(file.name)) rows = await crossParsePdf(buf);
         else { if (!window.XLSX) throw new Error('Modul Excel belum siap, coba lagi sebentar.'); rows = crossParseExcel(buf); }
-        if (!rows.length) throw new Error('Tidak ada baris service yang terbaca. Pastikan kolom: Nama, No Telp, Tanggal Pembayaran, Harga, Biaya Sparepart, Laba.');
+        if (!rows.length) throw new Error('Tidak ada baris service yang terbaca. Pastikan kolom: Nama, No Telp, Tanggal Pembayaran, TOTAL BAYAR, SPP/VENDOR/DLL, LABA.');
         crossState.rows = rows; crossState.fileName = file.name; crossState.filter = 'masalah';
       } catch (err) { console.error(err); crossState.err = 'Gagal membaca file: ' + (err.message || err); crossState.rows = null; }
       crossState.busy = false; renderService();
@@ -6832,7 +6870,7 @@ window.storage = {
     const x = document.getElementById('bk-cross-xls');
     if (x) x.addEventListener('click', () => {
       const { res } = crossCompare(crossState.rows);
-      const aoa = [['Status', 'Nama', 'Kode Service', 'Tanggal sheet', 'Tanggal aplikasi', 'Harga sheet', 'Biaya Final app', 'Sparepart sheet', 'HPP app', 'Laba sheet', 'Untung app', 'Catatan']];
+      const aoa = [['Status', 'Nama', 'Kode Service', 'Tanggal sheet', 'Tanggal aplikasi', 'Total bayar sheet', 'Jasa ke konsumen app', 'SPP/Vendor sheet', 'HPP app', 'Laba sheet', 'Untung app', 'Catatan']];
       res.forEach(r => aoa.push([{ cocok: 'Cocok', beda: 'Beda angka', sheet: 'Hanya di sheet', app: 'Hanya di aplikasi' }[r.kind], r.r ? r.r.nama : r.a.s.customerName, r.a ? r.a.s.kodeService : '', r.r ? r.r.tgl : '', r.a ? r.a.tgl : '', r.r ? r.r.harga : '', r.a ? r.a.harga : '', r.r ? r.r.spare : '', r.a ? r.a.hpp : '', r.r ? r.r.laba : '', r.a ? r.a.harga - r.a.hpp : '', (r.dif || []).join(', ') || r.note || '']));
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Crosscek'); XLSX.writeFile(wb, 'crosscek-service.xlsx');
     });
