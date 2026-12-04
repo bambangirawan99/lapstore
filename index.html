@@ -1481,6 +1481,251 @@ window.storage = {
       </div>`;
   }
 
+  // ---------- CROSSCEK ARUS KAS MANDIRI (file PDF/Excel kas dari Google Sheet <-> Arus Kas Mandiri) ----------
+  // Hanya MEMBACA file dan membandingkan. Data berubah hanya bila pengguna menekan "Tambahkan"/"Samakan".
+  let kasmShowCross = false;
+  let kcState = { rows: null, fileName: '', filter: 'masalah', busy: false, err: '', ignored: 0 };
+  const KC_BULAN = { jan: 1, feb: 2, mar: 3, apr: 4, mei: 5, may: 5, jun: 6, jul: 7, agu: 8, aug: 8, sep: 9, okt: 10, oct: 10, nov: 11, des: 12, dec: 12 };
+  function kcDate(str) {
+    const s = String(str == null ? '' : str);
+    const p2 = n => String(n).padStart(2, '0');
+    let m = s.match(/([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})/);
+    if (m && KC_BULAN[m[1].toLowerCase().slice(0, 3)]) return m[3] + '-' + p2(KC_BULAN[m[1].toLowerCase().slice(0, 3)]) + '-' + p2(m[2]);
+    m = s.match(/(\d{1,2})\s+([A-Za-z]{3,9})\.?\s+(\d{4})/);
+    if (m && KC_BULAN[m[2].toLowerCase().slice(0, 3)]) return m[3] + '-' + p2(KC_BULAN[m[2].toLowerCase().slice(0, 3)]) + '-' + p2(m[1]);
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    return crossDate(typeof str === 'number' ? str : s);
+  }
+  function kcAkun(txt) {
+    const t = String(txt || '').toLowerCase();
+    if (/tunai|cash|laci/.test(t)) return 'tunai';
+    if (/bri/.test(t)) return 'ogi-bri';
+    if (/yusuf/.test(t)) return 'yusuf';
+    if (/ogi/.test(t)) return 'ogi';
+    return '';
+  }
+  const kcTokens = s => new Set(String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !/^(srv|beli|jual|toko|spin|pcs)$/.test(w)));
+  function kcSim(a, b) {
+    const A = kcTokens(a), B = kcTokens(b); if (!A.size || !B.size) return 0;
+    let c = 0; A.forEach(w => { if (B.has(w)) c++; });
+    return c / Math.min(A.size, B.size);
+  }
+  function kcParseExcel(buf) {
+    const wb = XLSX.read(buf, { type: 'array', cellDates: false });
+    const out = []; let ignored = 0;
+    wb.SheetNames.forEach(sn => {
+      const aoa = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' });
+      let h = null;
+      aoa.forEach(r => {
+        const cells = r.map(c => String(c).toLowerCase().trim());
+        if (cells.some(c => c === 'pemasukan') && cells.some(c => c === 'pengeluaran') && cells.some(c => c === 'tanggal')) {
+          h = { tgl: cells.indexOf('tanggal'), ket: cells.findIndex(c => /keterangan/.test(c)), met: cells.findIndex(c => /metode|pembayaran/.test(c)), inv: cells.findIndex(c => c === 'inv'), in: cells.indexOf('pemasukan'), out: cells.indexOf('pengeluaran') };
+          return;
+        }
+        if (!h) return;
+        const tgl = kcDate(r[h.tgl]); if (!tgl) return;
+        const ket = h.ket >= 0 ? String(r[h.ket] || '').trim() : '', akun = h.met >= 0 ? kcAkun(r[h.met]) : '', inv = h.inv >= 0 ? String(r[h.inv] || '').trim() : '';
+        const nin = crossNum(r[h.in]), nout = crossNum(r[h.out]);
+        if (nin < 0 || nout < 0) { ignored++; return; }
+        if (nin) out.push({ tgl, inv, ket, akun, jenis: 'masuk', n: nin });
+        if (nout) out.push({ tgl, inv, ket, akun, jenis: 'keluar', n: nout });
+      });
+    });
+    return { rows: out, ignored };
+  }
+  async function kcParsePdf(buf) {
+    const lib = await crossLoadPdfJs();
+    const pdf = await lib.getDocument({ data: buf }).promise;
+    const out = []; let ignored = 0;
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const tc = await (await pdf.getPage(p)).getTextContent();
+      const items = tc.items.filter(it => it.str && it.str.trim()).map(it => ({ s: it.str.trim(), x: it.transform[4], w: it.width || 0, y: it.transform[5] }));
+      // kelompokkan per baris (y)
+      const lines = [];
+      items.slice().sort((a, b) => b.y - a.y || a.x - b.x).forEach(it => { const L = lines.find(l => Math.abs(l.y - it.y) <= 3.5); if (L) L.it.push(it); else lines.push({ y: it.y, it: [it] }); });
+      lines.forEach(L => L.it.sort((a, b) => a.x - b.x));
+      const hdrLines = lines.filter(L => L.it.some(i => /^Pemasukan$/i.test(i.s)) && L.it.some(i => /^Pengeluaran$/i.test(i.s)));
+      if (!hdrLines.length) continue;
+      const hy = Math.min(...hdrLines.map(L => L.y));
+      const hl = hdrLines.find(L => L.y === hy);
+      const hin = hl.it.find(i => /^Pemasukan$/i.test(i.s)), hout = hl.it.find(i => /^Pengeluaran$/i.test(i.s));
+      const mid = ((hin.x + hin.w / 2) + (hout.x + hout.w / 2)) / 2;
+      const isAmt = i => /^-?\s?Rp\s?[\d.,]+$/i.test(i.s);
+      // baris data = baris yang memuat tanggal (atau "Kas awal ...")
+      const dataLines = [];
+      lines.filter(L => L.y < hy - 1).forEach(L => {
+        const txt = L.it.filter(i => !isAmt(i)).map(i => i.s).join(' ');
+        const tgl = kcDate(txt);
+        if (tgl) dataLines.push({ y: L.y, kind: 'row', tgl, it: L.it.filter(i => !isAmt(i)), txt });
+        else if (/kas awal/i.test(txt)) dataLines.push({ y: L.y, kind: 'awal', it: L.it.filter(i => !isAmt(i)), txt });
+      });
+      if (!dataLines.length) continue;
+      lines.filter(L => L.y < hy - 1).forEach(L => L.it.filter(isAmt).forEach(a => {
+        // pasangkan nominal ke baris data terdekat secara vertikal
+        let best = null, bd = 1e9; dataLines.forEach(D => { const d = Math.abs(D.y - a.y); if (d < bd) { bd = d; best = D; } });
+        if (!best || bd > 14) return;
+        (best.amts = best.amts || []).push(a);
+      }));
+      dataLines.forEach(D => {
+        if (D.kind !== 'row') return;
+        const amts = D.amts || [];
+        // keterangan = teks antara kode Inv (SRV/OPS/PJL/SPP/ACC) dan metode pembayaran
+        let t = D.txt.replace(/^\s*\d+\s+/, '').replace(/[A-Za-z]+,?\s+[A-Za-z]+\s+\d{1,2},?\s+\d{4}/, '').trim();
+        let inv = ''; const im = t.match(/^([A-Z]{2,4})\b\s*/); if (im) { inv = im[1]; t = t.slice(im[0].length); }
+        const mm = t.match(/\b(?:(?:BCA|BRI|MANDIRI|BNI)\s+[A-Za-z]+|TUNAI|CASH)\s*$/i); let akun = '';
+        if (mm) { akun = kcAkun(mm[0]); t = t.slice(0, mm.index); }
+        const ket = t.replace(/\s{2,}/g, ' ').trim();
+        amts.forEach(a => {
+          const neg = /^-/.test(a.s), n = parseInt(a.s.replace(/[^\d]/g, ''), 10) || 0;
+          if (neg) { ignored++; return; }
+          if (n) out.push({ tgl: D.tgl, inv, ket, akun, jenis: (a.x + a.w / 2) < mid ? 'masuk' : 'keluar', n });
+        });
+      });
+    }
+    return { rows: out, ignored };
+  }
+  const KC_STRUKTUR = ['Setoran modal', 'Penarikan modal (prive)'];
+  function kcCompare(rows) {
+    const struktur = m => m.jenis === 'transfer' || KC_STRUKTUR.includes(kasmKategoriNama(m));
+    const apps = kasmMutasi.filter(m => !struktur(m));
+    const used = new Set(), res = [];
+    const free = f => apps.filter(a => !used.has(a.id) && f(a));
+    const best = (r, list) => list.slice().sort((a, b) => (b.tanggal === r.tgl) - (a.tanggal === r.tgl) || kcSim(r.ket, b.keterangan) - kcSim(r.ket, a.keterangan))[0];
+    const hit = new Array(rows.length).fill(null);
+    // 1) jenis + nominal + akun + tanggal sama, 2) tanpa tanggal, 3) akun beda, 4) nominal beda tapi keterangan mirip
+    const passes = [
+      (r, a) => a.jenis === r.jenis && Number(a.nominal) === r.n && (!r.akun || a.akun === r.akun) && kcSim(r.ket, a.keterangan) >= 0.5,
+      (r, a) => a.jenis === r.jenis && Number(a.nominal) === r.n && (!r.akun || a.akun === r.akun) && a.tanggal === r.tgl,
+      (r, a) => a.jenis === r.jenis && Number(a.nominal) === r.n && (!r.akun || a.akun === r.akun),
+      (r, a) => a.jenis === r.jenis && Number(a.nominal) === r.n && kcSim(r.ket, a.keterangan) >= 0.34,
+      (r, a) => a.jenis === r.jenis && kcSim(r.ket, a.keterangan) >= 0.6,
+    ];
+    // tiap tahap: pasangan terbaik (keterangan paling mirip, tanggal sama) didahulukan, bukan urutan baris
+    passes.forEach(f => {
+      const pairs = [];
+      rows.forEach((r, i) => { if (hit[i]) return; free(a => f(r, a)).forEach(a => pairs.push({ i, a, sc: kcSim(r.ket, a.keterangan) * 2 + (a.tanggal === r.tgl ? 1 : 0) })); });
+      pairs.sort((x, y) => y.sc - x.sc);
+      pairs.forEach(pr => { if (hit[pr.i] || used.has(pr.a.id)) return; used.add(pr.a.id); hit[pr.i] = pr.a; });
+    });
+    rows.forEach((r, i) => {
+      const a = hit[i];
+      if (!a) { res.push({ r, kind: 'sheet' }); return; }
+      const dif = [];
+      if (Number(a.nominal) !== r.n) dif.push('nominal');
+      if (r.akun && a.akun !== r.akun) dif.push('akun');
+      if (a.tanggal !== r.tgl) dif.push('tanggal');
+      res.push({ r, a, kind: dif.length ? 'beda' : 'cocok', dif });
+    });
+    const tg = rows.map(r => r.tgl).sort();
+    const period = tg.length ? [tg[0], tg[tg.length - 1]] : null;
+    if (period) apps.filter(a => !used.has(a.id) && a.tanggal >= period[0] && a.tanggal <= period[1]).sort((x, y) => x.tanggal < y.tanggal ? -1 : 1).forEach(a => res.push({ a, kind: 'app' }));
+    return { res, period, nStruktur: kasmMutasi.filter(m => struktur(m) && period && m.tanggal >= period[0] && m.tanggal <= period[1]).length };
+  }
+  function kcKategoriFor(r) {
+    const pick = nama => kasmKategori.find(k => k.nama === nama && k.jenis === r.jenis);
+    let nm;
+    if (r.jenis === 'masuk') nm = r.inv === 'SRV' ? 'Pendapatan lain-lain' : 'Penjualan (uang diterima)';
+    else nm = /^(SPP|ACC)$/.test(r.inv) ? 'Pembelian barang' : r.inv === 'OPS' ? 'Biaya operasional' : 'Lain-lain';
+    return pick(nm) || pick('Lain-lain') || pick('Pendapatan lain-lain') || kasmKategori.find(k => k.jenis === r.jenis) || null;
+  }
+  async function kcAddRow(r) {
+    const kat = kcKategoriFor(r); if (!kat) throw new Error('Kategori arus kas belum ada.');
+    const m = { id: uid(), tanggal: r.tgl, jenis: r.jenis, kategoriId: kat.id, kategoriNama: kat.nama, nominal: r.n, akun: r.akun, akunTujuan: '', keterangan: r.ket, createdAt: Date.now(), createdBy: (currentUser && currentUser.email) || '' };
+    await kasmSaveMutasi(m); kasmMutasi.push(m);
+  }
+  async function kcFixRow(r, a) {
+    const m = { ...a, tanggal: r.tgl, nominal: r.n, akun: r.akun || a.akun, updatedAt: Date.now(), updatedBy: (currentUser && currentUser.email) || '' };
+    await kasmSaveMutasi(m); kasmMutasi = kasmMutasi.map(x => x.id === m.id ? m : x);
+  }
+  function kcHtml() {
+    const st = kcState;
+    const upload = `<div class="bk-stok-note" style="margin-bottom:10px;">Unggah file kas dari Google Sheet (PDF atau Excel, kolom: Tanggal, Keterangan, Metode Pembayaran, Pemasukan, Pengeluaran). Aplikasi mencocokkan tiap baris dengan catatan Arus Kas Mandiri (jenis + nominal + akun + tanggal + keterangan). Baris kas awal, setoran modal, penarikan modal, dan transfer tidak ikut dibandingkan. Mengunggah file <b>tidak mengubah data</b>; perubahan hanya terjadi bila Anda menekan tombol Tambahkan/Samakan.</div>
+      <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px;">
+        <input type="file" id="kc-file" accept=".pdf,.xlsx,.xls,.csv" />${st.busy ? '<span style="font-size:12.5px;">Membaca file...</span>' : ''}
+      </div>${st.err ? `<div class="bk-err" style="display:block; margin-bottom:12px;">${escapeAttr(st.err)}</div>` : ''}`;
+    if (!st.rows) return upload;
+    const { res, period, nStruktur } = kcCompare(st.rows);
+    const cnt = k => res.filter(x => x.kind === k).length;
+    const fl = st.filter;
+    const sumSheet = j => st.rows.filter(r => r.jenis === j).reduce((s, r) => s + r.n, 0);
+    const sumApp = j => res.filter(x => x.a && x.a.jenis === j).reduce((s, x) => s + Number(x.a.nominal), 0);
+    const td = 'padding:6px 8px; font-size:12px; border-bottom:1px solid var(--line);', tdr = td + ' text-align:right; font-family:\'IBM Plex Mono\',monospace;';
+    const th = 'padding:6px 8px; text-align:right; font-size:11px; color:var(--ink-soft); border-bottom:2px solid var(--line);';
+    const sel = (a, b) => `<td style="${tdr}">${rupiah(a)}</td><td style="${tdr}">${rupiah(b)}</td><td style="${tdr} font-weight:700; color:${a === b ? 'var(--money-in)' : 'var(--money-out)'};">${rupiah(a - b)}</td>`;
+    const chips = [['masalah', 'Perlu dicek', cnt('beda') + cnt('sheet') + cnt('app')], ['beda', 'Beda', cnt('beda')], ['sheet', 'Hanya di sheet', cnt('sheet')], ['app', 'Hanya di aplikasi', cnt('app')], ['cocok', 'Cocok', cnt('cocok')], ['semua', 'Semua', res.length]];
+    const show = res.filter(x => fl === 'semua' ? true : fl === 'masalah' ? x.kind !== 'cocok' : x.kind === fl);
+    const bg = { cocok: 'var(--paper)', beda: '#FFF6E5', sheet: '#FDECEC', app: '#EAF1FF' }, lbl = { cocok: 'Cocok', beda: 'Beda', sheet: 'Hanya di sheet', app: 'Hanya di aplikasi' };
+    const fmtD = d => d ? d.split('-').reverse().join('/') : '-';
+    const bad = (a, b) => `<span style="color:var(--money-out); font-weight:700;">${a}</span> <span style="color:var(--ink-soft);">(app: ${b})</span>`;
+    const rowsHtml = show.map((x, i) => {
+      const r = x.r, a = x.a, base = r || { tgl: a.tanggal, ket: a.keterangan, akun: a.akun, jenis: a.jenis, n: Number(a.nominal), inv: '' };
+      const dif = x.dif || [];
+      const nominalCell = r && a && dif.includes('nominal') ? bad(rupiah(r.n), rupiah(Number(a.nominal))) : rupiah(base.n);
+      const akunCell = r && a && dif.includes('akun') ? bad(escapeAttr(kasmAkunLabel(r.akun)), escapeAttr(kasmAkunLabel(a.akun))) : escapeAttr(kasmAkunLabel(base.akun));
+      const tglCell = r && a && dif.includes('tanggal') ? bad(fmtD(r.tgl), fmtD(a.tanggal)) : fmtD(base.tgl);
+      const idx = res.indexOf(x);
+      const btn = x.kind === 'sheet' ? (r.akun ? `<button class="bk-btn ghost kc-add" data-i="${idx}" type="button" style="padding:4px 10px; font-size:11.5px;">Tambahkan</button>` : '<span style="font-size:11px; color:var(--ink-soft);">akun tidak terbaca</span>')
+        : x.kind === 'beda' ? `<button class="bk-btn ghost kc-fix" data-i="${idx}" type="button" style="padding:4px 10px; font-size:11.5px;">Samakan dgn sheet</button>` : '';
+      return `<tr style="background:${bg[x.kind]};"><td style="${td}">${tglCell}</td><td style="${td}"><b>${escapeAttr(base.ket || '-')}</b><div style="font-size:10.5px; color:var(--ink-soft);">${lbl[x.kind]}${dif.length ? ': beda ' + dif.join(', ') : ''}${base.inv ? ' &middot; ' + escapeAttr(base.inv) : ''}</div></td><td style="${td}">${KASM_JENIS[base.jenis] ? KASM_JENIS[base.jenis].short : base.jenis}</td><td style="${td}">${akunCell}</td><td style="${tdr}">${nominalCell}</td><td style="${td}">${btn}</td></tr>`;
+    }).join('');
+    const addable = res.filter(x => x.kind === 'sheet' && x.r.akun).length;
+    return upload + `<div class="bk-stok-note" style="margin-bottom:8px;"><b>${escapeAttr(st.fileName)}</b> &middot; ${st.rows.length} baris${period ? ' &middot; periode ' + fmtD(period[0]) + ' s/d ' + fmtD(period[1]) : ''}${st.ignored ? ' &middot; ' + st.ignored + ' baris bernilai minus dilewati' : ''}${nStruktur ? ' &middot; ' + nStruktur + ' catatan setoran/penarikan modal di aplikasi tidak dibandingkan' : ''}.</div>
+      <div style="overflow-x:auto; margin-bottom:12px;"><table style="width:100%; border-collapse:collapse; min-width:480px;"><thead><tr><th style="${th} text-align:left;"></th><th style="${th}">Sheet</th><th style="${th}">Aplikasi</th><th style="${th}">Selisih</th></tr></thead><tbody>
+        <tr><td style="${td}">Jumlah baris</td><td style="${tdr}">${st.rows.length}</td><td style="${tdr}">${res.filter(x => x.a).length}</td><td style="${tdr} font-weight:700;">${st.rows.length - res.filter(x => x.a).length}</td></tr>
+        <tr><td style="${td}">Total uang masuk</td>${sel(sumSheet('masuk'), sumApp('masuk'))}</tr>
+        <tr><td style="${td}">Total uang keluar</td>${sel(sumSheet('keluar'), sumApp('keluar'))}</tr></tbody></table></div>
+      <div class="bk-filter" id="kc-chips" style="margin-bottom:10px;">${chips.map(c => `<div class="bk-chip ${fl === c[0] ? 'active' : ''}" data-kf="${c[0]}">${c[1]} &middot; ${c[2]}</div>`).join('')}</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+        ${addable ? `<button class="bk-btn primary" id="kc-add-all" type="button">Tambahkan semua yang hanya di sheet (${addable})</button>` : ''}
+        <button class="bk-btn ghost" id="kc-xls" type="button">Unduh hasil crosscek (Excel)</button></div>
+      <div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; min-width:620px;"><thead><tr><th style="${th} text-align:left;">Tanggal</th><th style="${th} text-align:left;">Keterangan</th><th style="${th} text-align:left;">Jenis</th><th style="${th} text-align:left;">Akun</th><th style="${th}">Nominal</th><th style="${th}"></th></tr></thead><tbody>${rowsHtml || `<tr><td colspan="6" style="${td} text-align:center; color:var(--ink-soft);">Tidak ada baris pada filter ini.</td></tr>`}</tbody></table></div>`;
+  }
+  function wireKcEvents() {
+    const $ = id => document.getElementById(id);
+    const f = $('kc-file');
+    if (f) f.addEventListener('change', async e => {
+      const file = e.target.files[0]; if (!file) return;
+      kcState.busy = true; kcState.err = ''; renderArusKasMandiri();
+      try {
+        const buf = await file.arrayBuffer(); let o;
+        if (/\.pdf$/i.test(file.name)) o = await kcParsePdf(buf);
+        else { if (!window.XLSX) throw new Error('Modul Excel belum siap, coba lagi sebentar.'); o = kcParseExcel(buf); }
+        if (!o.rows.length) throw new Error('Tidak ada baris kas yang terbaca. Pastikan ada kolom Tanggal, Keterangan, Metode Pembayaran, Pemasukan, Pengeluaran.');
+        kcState.rows = o.rows; kcState.ignored = o.ignored; kcState.fileName = file.name; kcState.filter = 'masalah';
+      } catch (err) { console.error(err); kcState.err = 'Gagal membaca file: ' + (err.message || err); kcState.rows = null; }
+      kcState.busy = false; renderArusKasMandiri();
+    });
+    const chips = $('kc-chips');
+    if (chips) chips.addEventListener('click', e => { const c = e.target.closest('[data-kf]'); if (!c) return; kcState.filter = c.dataset.kf; renderArusKasMandiri(); });
+    const getRes = () => kcCompare(kcState.rows).res;
+    bodyEl.querySelectorAll('.kc-add').forEach(b => b.addEventListener('click', async () => {
+      const x = getRes()[Number(b.dataset.i)]; if (!x || !x.r) return;
+      try { await kcAddRow(x.r); showToast('Ditambahkan ke Arus Kas Mandiri.'); } catch (e) { console.error(e); showToast('Gagal menambahkan: ' + (e.message || e)); }
+      renderArusKasMandiri();
+    }));
+    bodyEl.querySelectorAll('.kc-fix').forEach(b => b.addEventListener('click', async () => {
+      const x = getRes()[Number(b.dataset.i)]; if (!x || !x.r || !x.a) return;
+      try { await kcFixRow(x.r, x.a); showToast('Catatan disamakan dengan sheet.'); } catch (e) { console.error(e); showToast('Gagal menyimpan, coba lagi.'); }
+      renderArusKasMandiri();
+    }));
+    const all = $('kc-add-all');
+    if (all) all.addEventListener('click', () => {
+      const list = getRes().filter(x => x.kind === 'sheet' && x.r.akun);
+      showConfirm(`Tambahkan ${list.length} baris yang hanya ada di sheet ke Arus Kas Mandiri?`, async () => {
+        try { for (const x of list) await kcAddRow(x.r); showToast(list.length + ' baris ditambahkan.'); } catch (e) { console.error(e); showToast('Sebagian gagal ditambahkan: ' + (e.message || e)); }
+        renderArusKasMandiri();
+      });
+    });
+    const x = $('kc-xls');
+    if (x) x.addEventListener('click', () => {
+      if (!window.XLSX) { showToast('Modul Excel belum siap, coba lagi sebentar.'); return; }
+      const { res } = kcCompare(kcState.rows);
+      const aoa = [['Status', 'Tanggal sheet', 'Tanggal aplikasi', 'Keterangan sheet', 'Keterangan aplikasi', 'Jenis', 'Akun sheet', 'Akun aplikasi', 'Nominal sheet', 'Nominal aplikasi', 'Beda']];
+      res.forEach(r => aoa.push([{ cocok: 'Cocok', beda: 'Beda', sheet: 'Hanya di sheet', app: 'Hanya di aplikasi' }[r.kind], r.r ? r.r.tgl : '', r.a ? r.a.tanggal : '', r.r ? r.r.ket : '', r.a ? r.a.keterangan : '', (r.r || r.a).jenis, r.r ? kasmAkunLabel(r.r.akun) : '', r.a ? kasmAkunLabel(r.a.akun) : '', r.r ? r.r.n : '', r.a ? Number(r.a.nominal) : '', (r.dif || []).join(', ')]));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Crosscek Kas'); XLSX.writeFile(wb, 'crosscek-arus-kas.xlsx');
+    });
+  }
+
   function renderArusKasMandiri() {
     captureSearchFocus();
     const months = kasmAvailableMonths();
@@ -1597,6 +1842,8 @@ window.storage = {
       </div>
       ${kasmShowKelolaKategori ? kasmKelolaKategoriHtml() : ''}
       ${kasmShowSaldoAwal ? kasmSaldoAwalHtml() : ''}
+      <div style="margin:8px 0 14px;"><button class="bk-btn ghost" id="kasm-toggle-cross" type="button">${kasmShowCross ? 'Tutup crosscek sheet' : 'Crosscek dengan file sheet (PDF/Excel)'}</button></div>
+      ${kasmShowCross ? `<div style="border:1.5px solid var(--line); border-radius:14px; padding:14px; margin-bottom:16px;"><div class="bk-section-title" style="margin-top:0;">Crosscek Arus Kas dengan Google Sheet</div>${kcHtml()}</div>` : ''}
     `;
     wireArusKasMandiriEvents();
   }
@@ -1693,6 +1940,8 @@ window.storage = {
     $('kasm-excel').addEventListener('click', downloadArusKasMandiriExcel);
     $('kasm-toggle-kat').addEventListener('click', () => { kasmShowKelolaKategori = !kasmShowKelolaKategori; kasmKatEditingId = null; renderArusKasMandiri(); });
     $('kasm-toggle-sa').addEventListener('click', () => { kasmShowSaldoAwal = !kasmShowSaldoAwal; renderArusKasMandiri(); });
+    $('kasm-toggle-cross').addEventListener('click', () => { kasmShowCross = !kasmShowCross; renderArusKasMandiri(); });
+    if (kasmShowCross) wireKcEvents();
 
     // kelola kategori
     if (kasmShowKelolaKategori) {
