@@ -2060,7 +2060,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v7Des-c') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v7Des-d') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -9865,7 +9865,7 @@ window.storage = {
         </details>`).join('')}`;
   }
 
-  const LAPORAN_OWNER_ONLY_VIEWS = ['labarugi', 'jurnal', 'neraca', 'stokbulanan', 'backup', 'cekdata'];
+  const LAPORAN_OWNER_ONLY_VIEWS = ['labarugi', 'jurnal', 'neraca', 'backup', 'cekdata'];
   function renderLaporan() {
     captureSearchFocus();
     if (!isOwner() && LAPORAN_OWNER_ONLY_VIEWS.includes(laporanView)) {
@@ -11667,6 +11667,8 @@ window.storage = {
     const months = laporanAvailableMonths();
     const mKey = laporanBulan === 'semua' ? (months[0] || monthKey(Date.now())) : laporanBulan;
     const { rows, totalValue } = computeStokValueForMonth(mKey);
+    const showVal = isOwner(); // nilai Rp (HPP) hanya untuk Pemilik; Admin melihat jumlah barang saja
+    const gridCols = showVal ? '1fr 60px 60px 60px 60px 110px' : '1fr 60px 60px 60px 60px';
     return `
       <div class="bk-field" style="max-width:260px;">
         <label>Bulan</label>
@@ -11674,22 +11676,22 @@ window.storage = {
           ${months.map(m => `<option value="${m}" ${mKey===m?'selected':''}>${monthLabel(m)}</option>`).join('')}
         </select>
       </div>
-      <button class="bk-btn ghost" id="bk-stokbulanan-excel" data-month="${mKey}" style="margin-bottom:14px;">Unduh Excel</button>
-      <div class="bk-stats" style="margin-bottom:16px; grid-template-columns: 1fr;">
+      ${showVal ? `<button class="bk-btn ghost" id="bk-stokbulanan-excel" data-month="${mKey}" style="margin-bottom:14px;">Unduh Excel</button>` : ''}
+      ${showVal ? `<div class="bk-stats" style="margin-bottom:16px; grid-template-columns: 1fr;">
         <div class="bk-stat"><div class="lbl">Nilai stok akhir bulan (HPP saat itu)</div><div class="val">${rupiah(totalValue)}</div></div>
-      </div>
+      </div>` : ''}
       <div class="bk-stok-note">Stok awal bulan dihitung dari seluruh riwayat transaksi sebelum bulan ini. Kolom Masuk (pembelian &amp; hasil produksi) dan Keluar (penjualan &amp; bahan produksi) khusus bulan yang dipilih. Nilai (Rp) dihitung pakai HPP rata-rata bergerak per akhir bulan tersebut, bukan harga hari ini.</div>
-      <div class="bk-stok-row" style="grid-template-columns: 1fr 60px 60px 60px 60px 110px; font-size:11px; color:var(--ink-soft); text-transform:uppercase; letter-spacing:.03em; font-weight:700;">
-        <div>Nama item</div><div style="text-align:right;">Awal</div><div style="text-align:right;">Masuk</div><div style="text-align:right;">Keluar</div><div style="text-align:right;">Akhir</div><div style="text-align:right;">Nilai (Rp)</div>
+      <div class="bk-stok-row" style="grid-template-columns: ${gridCols}; font-size:11px; color:var(--ink-soft); text-transform:uppercase; letter-spacing:.03em; font-weight:700;">
+        <div>Nama item</div><div style="text-align:right;">Awal</div><div style="text-align:right;">Masuk</div><div style="text-align:right;">Keluar</div><div style="text-align:right;">Akhir</div>${showVal ? '<div style="text-align:right;">Nilai (Rp)</div>' : ''}
       </div>
       ${rows.length ? rows.map(r => `
-        <div class="bk-stok-row" style="grid-template-columns: 1fr 60px 60px 60px 60px 110px;">
+        <div class="bk-stok-row" style="grid-template-columns: ${gridCols};">
           <div>${r.name}<span style="color:var(--ink-soft); font-size:11px;"> ${r.unit||''}</span></div>
           <div class="qty">${r.awal.toLocaleString('id-ID')}</div>
           <div class="qty" style="color:var(--money-in);">+${r.masuk.toLocaleString('id-ID')}</div>
           <div class="qty" style="color:var(--money-out);">-${r.keluar.toLocaleString('id-ID')}</div>
           <div class="qty" style="font-weight:700;">${r.akhir.toLocaleString('id-ID')}</div>
-          <div class="qty">${rupiah(r.value)}</div>
+          ${showVal ? `<div class="qty">${rupiah(r.value)}</div>` : ''}
         </div>
       `).join('') : '<div class="bk-empty">Belum ada data stok untuk bulan ini.</div>'}
     `;
