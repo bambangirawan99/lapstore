@@ -9861,7 +9861,7 @@ window.storage = {
         </details>`).join('')}`;
   }
 
-  const LAPORAN_OWNER_ONLY_VIEWS = ['neraca', 'stokbulanan', 'backup', 'cekdata'];
+  const LAPORAN_OWNER_ONLY_VIEWS = ['labarugi', 'neraca', 'stokbulanan', 'backup', 'cekdata'];
   function renderLaporan() {
     captureSearchFocus();
     if (!isOwner() && LAPORAN_OWNER_ONLY_VIEWS.includes(laporanView)) {
