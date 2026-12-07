@@ -2221,10 +2221,7 @@ window.storage = {
     `;
     if (!isOwner()) {
       bodyEl.innerHTML = `
-        <div class="bk-stats">
-          <div class="bk-stat out"><div class="lbl">HPP (estimasi)</div><div class="val">${rupiah(hpp.totalHPP)}</div></div>
-        </div>
-        <div class="bk-stok-note" style="margin-top:-10px;">Laporan keuangan, laba, kas, dan piutang hanya bisa dilihat oleh akun Pemilik. Kamu tetap bisa mencatat transaksi dan melihat harga beli &amp; HPP barang seperti biasa.</div>
+        <div class="bk-stok-note" style="margin-top:-10px;">Laba, HPP, dan kas hanya bisa dilihat oleh akun Pemilik. Kamu tetap bisa mencatat transaksi dan melihat transaksi terbaru di bawah.</div>
         <div class="bk-section-title">Transaksi terbaru</div>
         <div id="bk-recent">${recent.length ? recent.map(t2 => rowHtml(t2, false)).join('') : '<div class="bk-empty">Belum ada transaksi. Mulai catat di tab "Catat pembelian" atau "Catat penjualan".</div>'}</div>
       `;
@@ -4998,7 +4995,7 @@ window.storage = {
               ${thSort('satuan', 'Satuan', 'right', '8px 10px')}
               ${thSort('sisa', 'Sisa stok', 'right', '8px 10px')}
               ${isLaptopView ? thSort('status', 'Status', 'center', '8px 10px') : ''}
-              ${thSort('hpp', 'HPP/unit', 'right', '8px 10px')}
+              ${isOwner() ? thSort('hpp', 'HPP/unit', 'right', '8px 10px') : ''}
               ${showNilai ? thSort('nilai', 'Total nilai', 'right', '8px 0 8px 10px') : ''}
               ${isOwner() ? `<th style="text-align:center; padding:8px 0 8px 10px; font-size:10.5px; color:var(--ink-soft); text-transform:uppercase; letter-spacing:.03em; font-weight:700; border-bottom:1px solid var(--line);"></th>` : ''}
             </tr>
@@ -5033,7 +5030,7 @@ window.storage = {
                     <option value="notready" ${itemStatus === 'notready' ? 'selected' : ''}>Not Ready</option>
                   </select>` : `<span class="bk-badge ${itemStatus === 'notready' ? 'belum' : 'lunas'}">${itemStatus === 'notready' ? 'Not Ready' : 'Ready'}</span>`}
                 </td>` : ''}
-                <td style="padding:9px 10px; border-bottom:1px solid var(--line); text-align:right; font-family:'IBM Plex Mono',monospace; color:var(--ink-soft);">${rupiah(unitCost)}</td>
+                ${isOwner() ? `<td style="padding:9px 10px; border-bottom:1px solid var(--line); text-align:right; font-family:'IBM Plex Mono',monospace; color:var(--ink-soft);">${rupiah(unitCost)}</td>` : ''}
                 ${showNilai ? `<td style="padding:9px 0 9px 10px; border-bottom:1px solid var(--line); text-align:right; font-family:'IBM Plex Mono',monospace; font-weight:700;">${rupiah(totalNilai)}</td>` : ''}
                 ${isOwner() ? `<td style="padding:9px 0 9px 10px; border-bottom:1px solid var(--line); text-align:center; white-space:nowrap;"><div class="bk-icon-btn stok-edit-btn" data-name="${escapeAttr(r.name)}" title="Edit nama, kode, satuan, sisa stok, HPP/unit" style="display:inline-flex; margin-right:4px;">&#9998;</div><div class="bk-icon-btn danger stok-hapus-btn" data-name="${escapeAttr(r.name)}" data-qty="${r.qty}" data-unit="${escapeAttr(r.unit||'')}" title="Hapus stok (penyesuaian jadi 0)">&times;</div></td>` : ''}
               </tr>`;
@@ -6948,8 +6945,8 @@ window.storage = {
       <div class="bk-stats" style="margin-bottom:16px;">
         <div class="bk-stat"><div class="lbl" id="bk-svc-riwayat-lbl">Service selesai ${svcRiwayatMonth==='semua'?'(semua waktu)':('&middot; '+monthLabel(svcRiwayatMonth))}${svcRiwayatPay==='lunas'?' &middot; Lunas':svcRiwayatPay==='belum'?' &middot; Belum lunas':''}</div><div class="val" id="bk-svc-riwayat-count">${byMonth.length}</div></div>
         <div class="bk-stat in"><div class="lbl">Total Jasa Service ke Konsumen</div><div class="val" id="bk-svc-riwayat-total">${rupiah(totalPendapatan)}</div></div>
-        <div class="bk-stat out"><div class="lbl">Total HPP (Sparepart + Vendor)</div><div class="val" id="bk-svc-riwayat-hpp">${rupiah(totalHppSvc)}</div></div>
-        <div class="bk-stat in" style="border-width:2px; border-color:${totalUntungSvc>=0?'var(--money-in)':'var(--money-out)'};"><div class="lbl">Total Keuntungan Service</div><div class="val" id="bk-svc-riwayat-untung" style="color:${totalUntungSvc>=0?'var(--money-in)':'var(--money-out)'};">${rupiah(totalUntungSvc)}</div></div>
+        ${isOwner() ? `<div class="bk-stat out"><div class="lbl">Total HPP (Sparepart + Vendor)</div><div class="val" id="bk-svc-riwayat-hpp">${rupiah(totalHppSvc)}</div></div>` : ''}
+        ${isOwner() ? `<div class="bk-stat in" style="border-width:2px; border-color:${totalUntungSvc>=0?'var(--money-in)':'var(--money-out)'};"><div class="lbl">Total Keuntungan Service</div><div class="val" id="bk-svc-riwayat-untung" style="color:${totalUntungSvc>=0?'var(--money-in)':'var(--money-out)'};">${rupiah(totalUntungSvc)}</div></div>` : ''}
       </div>
       <div id="bk-svc-select-bar-wrap">${filtered.length ? `<div class="bk-select-bar">
         <label class="bk-select-all">
@@ -7494,7 +7491,7 @@ window.storage = {
   // Kotak ringkasan untung per order service: Jasa ke konsumen, HPP (sparepart+vendor), Keuntungan.
   // Hanya ditampilkan untuk service yang sudah ada biaya final-nya (status selesai/diambil).
   function svcProfitBreakdownHtml(s, hppData) {
-    if (!hppData || !(Number(s.biayaFinal) > 0)) return '';
+    if (!isOwner() || !hppData || !(Number(s.biayaFinal) > 0)) return '';
     const sparepartCost = (s.prodTxnId && hppData.prodCostByTxn[s.prodTxnId]) ? hppData.prodCostByTxn[s.prodTxnId].batchCost : (Number(s.sparepartCostManual) || 0);
     const vendorCost = Number(s.vendorBiaya) || 0;
     const hppTotalSvc = sparepartCost + vendorCost;
@@ -7509,6 +7506,7 @@ window.storage = {
   // Form edit transaksi service (biaya final, sparepart, vendor) untuk service yang sudah
   // "selesai" atau "diambil" - dipicu tombol "Edit transaksi".
   function svcPartsTotalHtml(s) {
+    if (!isOwner()) return '';
     let tot = 0, n = 0;
     (s.parts || []).forEach(p => { const h = svcPartHppInfo(s.id, p); if (h && p.name) { tot += h.total; n++; } });
     return `Total HPP sparepart (${n} item): ${rupiah(tot)}`;
@@ -7693,10 +7691,11 @@ window.storage = {
     return (s.parts || []).filter(p => p.name).map(p => {
       let h = null;
       try { h = svcPartHppInfo(s.id, p); } catch (e) { h = null; }
-      return `${p.name} ${p.qty}${p.unit ? (' ' + p.unit) : ''}${h ? ' ' + rupiah(h.total) : ''}`;
+      return `${p.name} ${p.qty}${p.unit ? (' ' + p.unit) : ''}${h && isOwner() ? ' ' + rupiah(h.total) : ''}`;
     }).join(', ');
   }
   function svcPartHppLineHtml(serviceId, item) {
+    if (!isOwner()) return '';
     const h = svcPartHppInfo(serviceId, item);
     if (!h) return '<span style="color:var(--ink-soft);">Pilih sparepart untuk melihat HPP.</span>';
     return `HPP/unit <b>${rupiah(h.unit)}</b> &middot; Subtotal HPP <b>${rupiah(h.total)}</b>${h.estimasi ? ' <i>(estimasi dari HPP stok sekarang)</i>' : ''}`;
@@ -9861,7 +9860,7 @@ window.storage = {
         </details>`).join('')}`;
   }
 
-  const LAPORAN_OWNER_ONLY_VIEWS = ['labarugi', 'neraca', 'stokbulanan', 'backup', 'cekdata'];
+  const LAPORAN_OWNER_ONLY_VIEWS = ['labarugi', 'jurnal', 'neraca', 'stokbulanan', 'backup', 'cekdata'];
   function renderLaporan() {
     captureSearchFocus();
     if (!isOwner() && LAPORAN_OWNER_ONLY_VIEWS.includes(laporanView)) {
