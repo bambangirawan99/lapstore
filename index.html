@@ -4599,6 +4599,25 @@ window.storage = {
       }
     });
 
+    // HPP sparepart servis diambil langsung dari data servisnya (bukan dari urutan waktu stok), supaya
+    // sparepart yang dicatat SETELAH servis dijual tetap terhitung dan angkanya sama dengan tampilan Service.
+    // Biaya vendor tidak termasuk di sini (masuk Beban Operasional).
+    const txById = {};
+    sorted.forEach(t => { txById[t.id] = t; });
+    (services || []).forEach(sv => {
+      const lt = sv.linkedTxnId && txById[sv.linkedTxnId];
+      if (!lt || lt.type !== 'penjualan' || isPenyesuaianStokTxn(lt)) return;
+      // Hanya servis dengan sparepart dari stok (prodTxnId). Biaya manual/migrasi sudah tercatat di Beban, jadi tidak disentuh.
+      if (!(sv.prodTxnId && prodCostByTxn[sv.prodTxnId])) return;
+      const cost = prodCostByTxn[sv.prodTxnId].batchCost;
+      const dt = sv.dpTxnId && txById[sv.dpTxnId];
+      const before = (hppByTxn[lt.id] || 0) + ((dt && dt.type === 'penjualan' && !isPenyesuaianStokTxn(dt)) ? (hppByTxn[dt.id] || 0) : 0);
+      if (dt && dt.type === 'penjualan' && !isPenyesuaianStokTxn(dt)) { hppByTxn[dt.id] = 0; hppItemsByTxn[dt.id] = (dt.items || []).map(() => 0); }
+      hppByTxn[lt.id] = cost;
+      hppItemsByTxn[lt.id] = (lt.items || []).map((_, ix) => ix === 0 ? cost : 0);
+      totalHPP += cost - before;
+    });
+
     return { hppByTxn, hppItemsByTxn, hppTerhapusByTxn, revTerhapusByTxn, penyesuaianHppByTxn, totalPenyesuaianHpp, prodCostByTxn, totalHPP, totalRevenue, labaKotor: totalRevenue - totalHPP, getCurrentUnitCost: unitCostOf, getLastCycle: name => lastDone[keyOf(name)] || null };
   }
 
