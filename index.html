@@ -2325,8 +2325,8 @@ window.storage = {
       return `<div class="bk-list-row-wrap" data-txn="${t.id}">
         ${row}
         <div class="bk-row-actions">
-          <div class="bk-icon-btn edit-btn" title="Edit produksi">&#9998;</div>
-          <div class="bk-icon-btn danger del-btn" title="Hapus produksi">&times;</div>
+          ${canEditTxnNow(t) ? '<div class="bk-icon-btn edit-btn" title="Edit produksi">&#9998;</div>' : ''}
+          ${isOwner() ? '<div class="bk-icon-btn danger del-btn" title="Hapus produksi">&times;</div>' : ''}
         </div>
       </div>`;
     }
@@ -2344,8 +2344,8 @@ window.storage = {
     return `<div class="bk-list-row-wrap" data-txn="${t.id}">
       ${row}
       <div class="bk-row-actions">
-        <div class="bk-icon-btn edit-btn" title="Edit transaksi">&#9998;</div>
-        <div class="bk-icon-btn danger del-btn" title="Hapus transaksi">&times;</div>
+        ${canEditTxnNow(t) ? '<div class="bk-icon-btn edit-btn" title="Edit transaksi">&#9998;</div>' : ''}
+        ${isOwner() ? '<div class="bk-icon-btn danger del-btn" title="Hapus transaksi">&times;</div>' : ''}
       </div>
     </div>`;
   }
@@ -2369,8 +2369,8 @@ window.storage = {
           <div class="bk-list-amt" style="color:var(--ink-soft);">&mdash;</div>
         </div>
         <div class="bk-row-actions">
-          <div class="bk-icon-btn edit-btn" title="Edit produksi">&#9998;</div>
-          <div class="bk-icon-btn danger del-btn" title="Hapus produksi">&times;</div>
+          ${canEditTxnNow(t) ? '<div class="bk-icon-btn edit-btn" title="Edit produksi">&#9998;</div>' : ''}
+          ${isOwner() ? '<div class="bk-icon-btn danger del-btn" title="Hapus produksi">&times;</div>' : ''}
         </div>
       </div>`;
     }
@@ -2413,8 +2413,8 @@ window.storage = {
       </div>
       <div class="bk-row-actions">
         ${isIn ? `<div class="bk-icon-btn print-dotmatrix-btn" title="Unduh nota PDF (dot matrix)">&#9099;</div>` : ''}
-        <div class="bk-icon-btn edit-btn" title="Edit transaksi">&#9998;</div>
-        <div class="bk-icon-btn danger del-btn" title="Hapus transaksi">&times;</div>
+        ${canEditTxnNow(t) ? '<div class="bk-icon-btn edit-btn" title="Edit transaksi">&#9998;</div>' : ''}
+        ${isOwner() ? '<div class="bk-icon-btn danger del-btn" title="Hapus transaksi">&times;</div>' : ''}
       </div>
     </div>`;
   }
@@ -3408,6 +3408,7 @@ window.storage = {
   function startEdit(id) {
     const t = txns.find(x => x.id === id);
     if (!t) return;
+    if (!canEditTxnNow(t)) { showToast('Transaksi hari sebelumnya hanya bisa diedit oleh Pemilik.'); return; }
     editingTxnId = id;
     if (t.type === 'produksi') {
       produksiFormState = {
@@ -4310,8 +4311,9 @@ window.storage = {
     bodyEl.querySelectorAll('.bk-chip[data-f]').forEach(c => c.addEventListener('click', () => { riwayatFilter = c.dataset.f; selectedTxnIds.clear(); renderRiwayat(); }));
     bodyEl.querySelectorAll('.bk-list-row-wrap').forEach(w => {
       const id = w.dataset.txn;
-      w.querySelector('.edit-btn').addEventListener('click', () => startEdit(id));
-      w.querySelector('.del-btn').addEventListener('click', () => removeTxn(id));
+      const eb = w.querySelector('.edit-btn'), db = w.querySelector('.del-btn');
+      if (eb) eb.addEventListener('click', () => startEdit(id));
+      if (db) db.addEventListener('click', () => removeTxn(id));
       const printBtn = w.querySelector('.print-dotmatrix-btn');
       if (printBtn) printBtn.addEventListener('click', () => {
         const t = txns.find(x => x.id === id);
@@ -6400,8 +6402,8 @@ window.storage = {
         <div class="bk-list-amt" style="color:var(--ink-soft);">&mdash;</div>
       </div>
       <div class="bk-row-actions">
-        <div class="bk-icon-btn edit-btn" title="Edit produksi">&#9998;</div>
-        <div class="bk-icon-btn danger del-btn" title="Hapus produksi">&times;</div>
+        ${canEditTxnNow(t) ? '<div class="bk-icon-btn edit-btn" title="Edit produksi">&#9998;</div>' : ''}
+        ${isOwner() ? '<div class="bk-icon-btn danger del-btn" title="Hapus produksi">&times;</div>' : ''}
       </div>
     </div>`;
   }
