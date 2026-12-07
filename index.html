@@ -2060,7 +2060,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v7Des-b') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v7Des-c') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
