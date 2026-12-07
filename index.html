@@ -511,6 +511,7 @@ body {
     <div id="bk-header-actions" style="display:none; align-items:center; gap:10px;">
       <div class="bk-date" id="bk-today"></div>
       <div id="bk-refresh-btn" title="Muat ulang data terbaru" style="cursor:pointer; font-size:15px; user-select:none;">&#8635;</div>
+      <div id="bk-role-badge" style="font-size:10.5px; color:rgba(255,255,255,.85); white-space:nowrap; max-width:190px; overflow:hidden; text-overflow:ellipsis;"></div>
       <div id="bk-logout-btn" title="Keluar dari akun" style="cursor:pointer; font-size:11.5px; font-weight:600; color:rgba(255,255,255,.9); padding:6px 11px; border:1px solid rgba(255,255,255,.3); border-radius:6px; white-space:nowrap;">Keluar</div>
     </div>
   </div>
@@ -2058,6 +2059,8 @@ window.storage = {
 
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
+    const rb = document.getElementById('bk-role-badge');
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v7Des-b') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
