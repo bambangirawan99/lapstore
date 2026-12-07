@@ -637,10 +637,18 @@ window.storage = {
 
   const OWNER_EMAILS = ['bambangirawan99@gmail.com', 'ogiiskandar123@gmail.com'];
   function isOwner() {
-    // Otoritas Admin disamakan dengan Pemilik: siapa pun yang berhasil login dianggap Pemilik,
-    // jadi semua fitur yang tadinya khusus Owner (hapus data, Laba Rugi, Jurnal Umum, Neraca,
-    // Utang, Stok Bulanan, Per Rekening, Backup & Restore, dll) sekarang terbuka untuk semua akun.
-    return !!(currentUser && currentUser.email);
+    // Hanya email di OWNER_EMAILS yang Pemilik. Akun lain yang login = Admin (Kasir + Finance):
+    // boleh input & edit transaksi hari yang sama, catat beban/arus kas, lihat Laba Rugi, Jurnal, Utang,
+    // Per Rekening dan Piutang. TIDAK boleh: hapus data, lihat HPP/untung per barang & nilai stok, edit stok/HPP,
+    // Neraca & modal, Koreksi Kas, Migrasi Data, Backup & Restore, Cek Data.
+    const em = currentUser && currentUser.email ? String(currentUser.email).trim().toLowerCase() : '';
+    return !!em && OWNER_EMAILS.includes(em);
+  }
+  // Admin boleh mengedit transaksi yang dibuat hari ini saja (mis. salah ketik harga); setelah itu hanya Pemilik.
+  function canEditTxnNow(t) {
+    if (isOwner()) return true;
+    if (!t || !t.createdAt) return false;
+    return new Date(t.createdAt).toDateString() === new Date().toDateString();
   }
   // Hanya akun Pemilik (OWNER_EMAILS) yang boleh menghapus data yang sudah dibuat.
   // Admin/Kasir tetap bisa input & edit seperti biasa, tapi tidak bisa menghapus.
@@ -659,12 +667,12 @@ window.storage = {
     { id: 'stok', label: 'Stok' },
     { id: 'produksi', label: 'Produksi' },
     { id: 'service', label: 'Service Laptop' },
-    { id: 'piutang', label: 'Piutang', ownerOnly: true },
+    { id: 'piutang', label: 'Piutang' },
     { id: 'riwayat', label: 'Riwayat' },
     { id: 'laporan', label: 'Laporan' },
     { id: 'aruskasmandiri', label: 'Arus Kas Mandiri' },
     { id: 'koreksikas', label: 'Koreksi Kas', ownerOnly: true },
-    { id: 'migrasi', label: 'Migrasi Data' },
+    { id: 'migrasi', label: 'Migrasi Data', ownerOnly: true },
     { id: 'cari', label: 'Cari' },
   ];
   let activeTab = 'dashboard';
@@ -2073,7 +2081,7 @@ window.storage = {
   }
 
   function renderBody() {
-    if ((activeTab === 'piutang' || activeTab === 'koreksikas') && !isOwner()) {
+    if ((activeTab === 'migrasi' || activeTab === 'koreksikas') && !isOwner()) {
       activeTab = 'dashboard';
     }
     if (activeTab === 'dashboard') return renderDashboard();
@@ -4070,7 +4078,7 @@ window.storage = {
             ${showHpp ? `<div class="sub">HPP ${rupiah(l.hpp)} &middot; <span style="color:${untungColor(l.untung)}; font-weight:600;">Untung ${rupiah(l.untung)}</span></div>` : ''}
           </div>
           <div class="bk-list-amt ${isJual ? 'in' : 'out'}">${rupiah(l.hasil)}</div>
-          ${owner && !t.linkedMinusOf ? `<div class="bk-row-actions" style="display:flex; gap:4px;"><div class="bk-icon-btn grp-edit" data-id="${t.id}" title="Edit transaksi">&#9998;</div><div class="bk-icon-btn danger grp-del" data-id="${t.id}" title="Hapus transaksi">&times;</div></div>` : ''}
+          ${(owner || canEditTxnNow(t)) && !t.linkedMinusOf ? `<div class="bk-row-actions" style="display:flex; gap:4px;"><div class="bk-icon-btn grp-edit" data-id="${t.id}" title="Edit transaksi">&#9998;</div>${owner ? `<div class="bk-icon-btn danger grp-del" data-id="${t.id}" title="Hapus transaksi">&times;</div>` : ''}</div>` : ''}
         </div>`;
       };
       const sections = cats.map(k => {
@@ -9853,7 +9861,7 @@ window.storage = {
         </details>`).join('')}`;
   }
 
-  const LAPORAN_OWNER_ONLY_VIEWS = ['labarugi', 'jurnal', 'neraca', 'utang', 'stokbulanan', 'rekening', 'backup', 'cekdata'];
+  const LAPORAN_OWNER_ONLY_VIEWS = ['neraca', 'stokbulanan', 'backup', 'cekdata'];
   function renderLaporan() {
     captureSearchFocus();
     if (!isOwner() && LAPORAN_OWNER_ONLY_VIEWS.includes(laporanView)) {
