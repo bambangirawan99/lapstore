@@ -2061,7 +2061,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v8Des-b') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v8Des-c') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2239,7 +2239,7 @@ window.storage = {
         <div class="bk-stat out"><div class="lbl">HPP (estimasi)</div><div class="val">${rupiah(hpp.totalHPP)}</div></div>
         <div class="bk-stat in"><div class="lbl">Pemasukan (penjualan)</div><div class="val">${rupiah(t.masuk)}</div></div>
         <div class="bk-stat out"><div class="lbl">Pengeluaran (bahan baku)</div><div class="val">${rupiah(t.keluar)}</div></div>
-        <div class="bk-stat"><div class="lbl">Saldo (arus kas)</div><div class="val" style="color:${t.saldo>=0?'var(--money-in)':'var(--money-out)'}">${rupiah(t.saldo)}</div></div>
+        <div class="bk-stat"><div class="lbl">Saldo kas</div><div class="val" style="color:${computeKasTotal()>=0?'var(--money-in)':'var(--money-out)'}">${rupiah(computeKasTotal())}</div></div>
         <div class="bk-stat out"><div class="lbl">Piutang belum lunas</div><div class="val">${rupiah(piutangTotal)}</div></div>
       </div>
       <div class="bk-stok-note" style="margin-top:-10px;">HPP dihitung otomatis pakai metode rata-rata bergerak dari harga beli &amp; biaya produksi. Margin kotor saat ini: <strong>${margin.toFixed(1)}%</strong>.</div>
@@ -9846,7 +9846,7 @@ window.storage = {
     txns.forEach(t => {
       const inMonth = mKey === 'semua' ? true : monthKey(t.createdAt) === mKey;
       if (!inMonth) return;
-      if (isPenyesuaianStokTxn(t)) return; // koreksi stok Rp0, bukan transaksi uang - tidak ditampilkan di laporan
+      if (isPenyesuaianStokTxn(t) && !(Number(t.total) > 0)) return; // koreksi stok Rp0 tidak ditampilkan; yang bernilai tetap ikut karena memang dihitung di Saldo Kas/Neraca
       if (t.type === 'penjualan' && t.paid !== false) {
         inflow.push({ label: `${t.customerName || 'Penjualan'} &middot; ${namaItemTampil(t.items)}`, amount: t.total, date: t.createdAt });
       }
