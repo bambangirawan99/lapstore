@@ -2061,7 +2061,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v8Des-a') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v8Des-b') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -4921,11 +4921,13 @@ window.storage = {
   }
 
   // ---------- KARTU STOK (rekap barang masuk & keluar, hanya baca; terlihat semua akun) ----------
-  let kartuKat = 'laptop';   // laptop | acc | onderdil
+  let kartuKat = 'semua';    // semua | laptop | acc | onderdil
   let kartuView = 'masuk';   // masuk | keluar
   let kartuSort = 'date';    // date | ready | sold | high | low
   let kartuLimit = 200;
+  let kartuSearch = '';
   const KARTU_KAT = [
+    { key: 'semua', label: 'Gabungan' },
     { key: 'laptop', label: 'Laptop' },
     { key: 'acc', label: 'Aksesoris' },
     { key: 'onderdil', label: 'Onderdil / Barang Servis' },
@@ -5019,18 +5021,46 @@ window.storage = {
     else arr.sort(byDate);
     return arr;
   }
-  function renderKartuStok() {
+  const KARTU_KAT_LABEL = { laptop: 'Laptop', acc: 'Aksesoris', onderdil: 'Onderdil / Servis' };
+  function kartuFilteredRows(data, view) {
+    const inKat = r => (kartuKat === 'semua' || r.kat === kartuKat) && (r.tampil !== false);
+    const hit = r => searchMatch(kartuSearch, r.name, r.kode, view === 'masuk' ? r.supplier : r.konsumen);
+    return kartuSortRows((view === 'masuk' ? data.masuk : data.keluar).filter(r => inKat(r) && hit(r)), view);
+  }
+  function downloadKartuStokExcel() {
+    if (!window.XLSX) { showToast('Modul Excel belum siap, coba lagi sebentar.'); return; }
+    const storeName = document.getElementById('bk-storename').value || 'Toko Saya';
     const data = computeKartuStok();
-    const inKat = r => r.kat === kartuKat && (r.tampil !== false);
-    const masukKat = data.masuk.filter(inKat), keluarKat = data.keluar.filter(inKat);
-    const countKat = k => data.masuk.filter(r => r.kat === k).length + data.keluar.filter(r => r.kat === k).length;
-    const rows = kartuSortRows(kartuView === 'masuk' ? masukKat : keluarKat, kartuView);
+    const fmtD = ts => ts ? new Date(ts).toLocaleDateString('id-ID') : '';
+    const katLabel = kartuKat === 'semua' ? 'Gabungan' : KARTU_KAT_LABEL[kartuKat];
+    const masukAoa = [
+      [storeName], ['Kartu Stok - Barang Masuk'], ['Kategori', katLabel], ['Pencarian', kartuSearch || '-'], ['Dicetak', new Date().toLocaleString('id-ID')], [],
+      ['Tgl', 'Kategori', 'Kode', 'Nama barang', 'Qty', 'Suplayer', 'Harga barang', 'Status', 'Sisa'],
+      ...kartuFilteredRows(data, 'masuk').map(r => [fmtD(r.tgl), KARTU_KAT_LABEL[r.kat], r.kode, r.name, r.qty, r.supplier, r.harga, r.ready ? 'Ready' : 'Terjual', r.sisa]),
+    ];
+    const keluarAoa = [
+      [storeName], ['Kartu Stok - Barang Keluar'], ['Kategori', katLabel], ['Pencarian', kartuSearch || '-'], ['Dicetak', new Date().toLocaleString('id-ID')], [],
+      ['Tgl', 'Kategori', 'Kode', 'Nama barang', 'Qty', 'Harga jual (per satuan)', 'HPP (per satuan)', 'Nama konsumen'],
+      ...kartuFilteredRows(data, 'keluar').map(r => [fmtD(r.tgl), KARTU_KAT_LABEL[r.kat], r.kode, r.name, r.qty, r.jual == null ? 'dipakai' : r.jual, r.hpp, r.konsumen]),
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheetFromAOA(masukAoa), 'Barang Masuk');
+    XLSX.utils.book_append_sheet(wb, sheetFromAOA(keluarAoa), 'Barang Keluar');
+    XLSX.writeFile(wb, `kartu-stok-${kartuKat}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  }
+  function renderKartuStok() {
+    captureSearchFocus();
+    const data = computeKartuStok();
+    const masukKat = kartuFilteredRows(data, 'masuk'), keluarKat = kartuFilteredRows(data, 'keluar');
+    const countKat = k => data.masuk.filter(r => (k === 'semua' || r.kat === k)).length + data.keluar.filter(r => (k === 'semua' || r.kat === k)).length;
+    const rows = kartuView === 'masuk' ? masukKat : keluarKat;
     const shown = rows.slice(0, kartuLimit);
     const fmtD = ts => ts ? new Date(ts).toLocaleDateString('id-ID') : '-';
     const th = (txt, al) => `<th style="text-align:${al || 'left'}; padding:8px 10px; border-bottom:1.5px solid var(--line); font-size:11px; color:var(--ink-soft); text-transform:uppercase; letter-spacing:.03em; white-space:nowrap;">${txt}</th>`;
     const td = (html, al, extra) => `<td style="padding:9px 10px; border-bottom:1px solid var(--line); text-align:${al || 'left'}; ${extra || ''}">${html}</td>`;
     const mono = "font-family:'IBM Plex Mono',monospace; white-space:nowrap;";
-    const nameCell = r => `<div style="font-weight:600;">${escapeAttr(r.name)}${r.qty > 1 ? ` <span style="color:var(--ink-soft); font-weight:500;">&times;${r.qty}</span>` : ''}</div>${r.kode ? `<div style="font-size:11px; color:var(--ink-soft);">${escapeAttr(r.kode)}</div>` : ''}`;
+    const katTag = r => kartuKat === 'semua' ? `<div style="font-size:10.5px; color:var(--accent-ink); font-weight:600;">${KARTU_KAT_LABEL[r.kat]}</div>` : '';
+    const nameCell = r => katTag(r) + `<div style="font-weight:600;">${escapeAttr(r.name)}${r.qty > 1 ? ` <span style="color:var(--ink-soft); font-weight:500;">&times;${r.qty}</span>` : ''}</div>${r.kode ? `<div style="font-size:11px; color:var(--ink-soft);">${escapeAttr(r.kode)}</div>` : ''}`;
     let table;
     if (kartuView === 'masuk') {
       table = `<table style="width:100%; border-collapse:collapse; font-size:13px;"><thead><tr>${th('Tgl')}${th('Nama barang')}${th('Suplayer')}${th('Harga barang', 'right')}</tr></thead><tbody>${shown.map(r => {
@@ -5048,12 +5078,14 @@ window.storage = {
         <div class="bk-chip ${kartuView === 'masuk' ? 'active' : ''}" data-kv="masuk">Barang masuk &middot; ${masukKat.length}</div>
         <div class="bk-chip ${kartuView === 'keluar' ? 'active' : ''}" data-kv="keluar">Barang keluar &middot; ${keluarKat.length}</div>
       </div>
+      ${searchBoxHtml('kartu-search', kartuSearch, 'Cari nama, kode, suplayer / konsumen...')}
       <div class="bk-field" style="max-width:260px;">
         <label>Urutkan</label>
         <select id="kartu-sort" style="width:100%; border:1.5px solid var(--line); border-radius:12px; padding:9px 12px; font-size:13.5px; font-family:'Inter',sans-serif; background:#fff;">
           ${KARTU_SORT.map(o => `<option value="${o.key}" ${kartuSort === o.key ? 'selected' : ''}>${o.label}</option>`).join('')}
         </select>
       </div>
+      <button class="bk-btn ghost" id="kartu-excel" style="margin-bottom:14px;">Unduh Excel</button>
       <div class="bk-stok-note">${kartuView === 'masuk'
         ? 'Barang masuk = pembelian dan hasil produksi/konversi. Status Ready/Terjual dihitung dari stok yang masih ada (barang yang sama dialokasikan dari pembelian paling lama).'
         : 'Barang keluar = penjualan dan pemakaian sparepart untuk service (harga jual kosong, ditulis &ldquo;dipakai&rdquo;). HPP per satuan. Penyesuaian stok tidak ikut ditampilkan.'}</div>
@@ -5063,6 +5095,10 @@ window.storage = {
     bodyEl.querySelectorAll('[data-kk]').forEach(el => el.addEventListener('click', () => { kartuKat = el.dataset.kk; kartuLimit = 200; renderKartuStok(); }));
     bodyEl.querySelectorAll('[data-kv]').forEach(el => el.addEventListener('click', () => { kartuView = el.dataset.kv; kartuLimit = 200; renderKartuStok(); }));
     document.getElementById('kartu-sort').addEventListener('change', e => { kartuSort = e.target.value; kartuLimit = 200; renderKartuStok(); });
+    const ks = document.getElementById('kartu-search');
+    if (ks) { ks.addEventListener('input', e => { kartuSearch = e.target.value; kartuLimit = 200; renderKartuStok(); }); restoreSearchFocus(ks); }
+    const kx = document.getElementById('kartu-excel');
+    if (kx) kx.addEventListener('click', downloadKartuStokExcel);
     const more = document.getElementById('kartu-more');
     if (more) more.addEventListener('click', () => { kartuLimit += 300; renderKartuStok(); });
   }
