@@ -666,6 +666,7 @@ window.storage = {
     { id: 'pembelian', label: 'Catat pembelian' },
     { id: 'penjualan', label: 'Catat penjualan' },
     { id: 'stok', label: 'Stok' },
+    { id: 'kartustok', label: 'Kartu Stok' },
     { id: 'produksi', label: 'Produksi' },
     { id: 'service', label: 'Service Laptop' },
     { id: 'piutang', label: 'Piutang' },
@@ -2060,7 +2061,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v7Des-d') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v8Des-a') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2091,6 +2092,7 @@ window.storage = {
     if (activeTab === 'pembelian') return renderForm('pembelian');
     if (activeTab === 'penjualan') return renderForm('penjualan');
     if (activeTab === 'stok') return renderStok();
+    if (activeTab === 'kartustok') return renderKartuStok();
     if (activeTab === 'produksi') return renderProduksi();
     if (activeTab === 'service') return renderService();
     if (activeTab === 'piutang') return renderPiutang();
@@ -4917,6 +4919,154 @@ window.storage = {
       }
     });
   }
+
+  // ---------- KARTU STOK (rekap barang masuk & keluar, hanya baca; terlihat semua akun) ----------
+  let kartuKat = 'laptop';   // laptop | acc | onderdil
+  let kartuView = 'masuk';   // masuk | keluar
+  let kartuSort = 'date';    // date | ready | sold | high | low
+  let kartuLimit = 200;
+  const KARTU_KAT = [
+    { key: 'laptop', label: 'Laptop' },
+    { key: 'acc', label: 'Aksesoris' },
+    { key: 'onderdil', label: 'Onderdil / Barang Servis' },
+  ];
+  const KARTU_SORT = [
+    { key: 'date', label: 'Tanggal (terbaru)' },
+    { key: 'ready', label: 'Ready &rarr; Terjual' },
+    { key: 'sold', label: 'Terjual &rarr; Ready' },
+    { key: 'high', label: 'Termahal &rarr; Termurah' },
+    { key: 'low', label: 'Termurah &rarr; Termahal' },
+  ];
+  function computeKartuStok() {
+    const hpp = computeHPP();
+    const reg = getItemCodeRegistry();
+    const stockMap = computeStock();
+    const keyOf = n => (n || '').trim().toLowerCase();
+    const skip = n => !n || /^Jasa Service/i.test(n) || deletedStokNames.has(keyOf(n));
+    const katOf = (name, code) => {
+      const k = stokKategoriOf(code || reg.byName[keyOf(name)] || '');
+      return k === 'laptop' ? 'laptop' : k === 'acc' ? 'acc' : 'onderdil';
+    };
+    const sorted = [...txns].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    const lots = {};      // nama -> daftar pembelian/hasil produksi (urut waktu) untuk alokasi FIFO
+    const masuk = [];
+    const keluar = [];
+    const svcByProd = {};
+    (services || []).forEach(sv => { if (sv.prodTxnId) svcByProd[sv.prodTxnId] = sv; });
+    const consume = (name, qty) => {
+      const arr = lots[keyOf(name)] || [];
+      let left = qty;
+      for (const l of arr) { if (left <= 0) break; const u = Math.min(l.sisa, left); l.sisa -= u; left -= u; }
+    };
+    sorted.forEach(t => {
+      if (isPenyesuaianStokTxn(t)) return; // koreksi stok/revaluasi HPP, bukan barang masuk/keluar nyata
+      if (t.type === 'pembelian') {
+        (t.items || []).forEach(i => {
+          if (skip(i.name)) return;
+          const qty = Number(i.qty) || 0;
+          const row = { tgl: t.createdAt, name: i.name, kode: i.code || reg.byName[keyOf(i.name)] || '', qty, sisa: qty, supplier: t.supplierName || '', harga: Number(i.price) || 0, kat: katOf(i.name, i.code), tampil: true };
+          (lots[keyOf(i.name)] = lots[keyOf(i.name)] || []).push(row);
+          masuk.push(row);
+        });
+      } else if (t.type === 'produksi') {
+        const info = hpp.prodCostByTxn[t.id];
+        (t.bahan || []).forEach((i, ix) => {
+          if (skip(i.name)) return;
+          const qty = Number(i.qty) || 0;
+          consume(i.name, qty);
+          const det = info && info.bahan && info.bahan[ix];
+          const sv = svcByProd[t.id];
+          keluar.push({ tgl: t.createdAt, name: i.name, kode: i.code || reg.byName[keyOf(i.name)] || '', qty, jual: null, hpp: det ? det.unitCost : 0, konsumen: sv ? (sv.customerName || 'Service') + ' (service)' : 'Produksi / konversi', kat: katOf(i.name, i.code) });
+        });
+        (t.hasil || []).forEach((i, ix) => {
+          if (skip(i.name)) return;
+          const qty = Number(i.qty) || 0;
+          const det = info && info.hasil && info.hasil[ix];
+          const row = { tgl: t.createdAt, name: i.name, kode: i.code || reg.byName[keyOf(i.name)] || '', qty, sisa: qty, supplier: 'Hasil produksi / konversi', harga: det ? det.unitCost : 0, kat: katOf(i.name, i.code), tampil: true };
+          (lots[keyOf(i.name)] = lots[keyOf(i.name)] || []).push(row);
+          masuk.push(row);
+        });
+      } else if (t.type === 'penjualan') {
+        const hi = hpp.hppItemsByTxn[t.id] || [];
+        (t.items || []).forEach((i, ix) => {
+          if (skip(i.name)) return;
+          const qty = Number(i.qty) || 0;
+          consume(i.name, qty);
+          keluar.push({ tgl: t.createdAt, name: i.name, kode: i.code || reg.byName[keyOf(i.name)] || '', qty, jual: Number(i.price) || 0, hpp: qty > 0 ? (Number(hi[ix]) || 0) / qty : 0, konsumen: t.customerName || '-', kat: katOf(i.name, i.code) });
+        });
+      }
+    });
+    // Sesuaikan dengan stok nyata: kalau sisa hasil alokasi lebih besar dari stok sekarang (mis. ada koreksi/hapus stok),
+    // kelebihannya dianggap sudah keluar dari lot paling lama.
+    Object.keys(lots).forEach(k => {
+      const arr = lots[k];
+      const real = stockMap[k] ? Math.max(0, stockMap[k].qty) : 0;
+      let sum = arr.reduce((a, l) => a + l.sisa, 0);
+      for (const l of arr) { if (sum <= real) break; const cut = Math.min(l.sisa, sum - real); l.sisa -= cut; sum -= cut; }
+    });
+    masuk.forEach(r => { r.ready = r.sisa > 0; });
+    keluar.forEach(r => { const st = stockMap[keyOf(r.name)]; r.ready = !!(st && st.qty > 0); });
+    return { masuk, keluar };
+  }
+  function kartuSortRows(rows, view) {
+    const arr = [...rows];
+    const price = r => view === 'masuk' ? (r.harga || 0) : (r.jual != null ? r.jual : (r.hpp || 0));
+    const byDate = (a, b) => (b.tgl || 0) - (a.tgl || 0);
+    if (kartuSort === 'ready') arr.sort((a, b) => (b.ready - a.ready) || byDate(a, b));
+    else if (kartuSort === 'sold') arr.sort((a, b) => (a.ready - b.ready) || byDate(a, b));
+    else if (kartuSort === 'high') arr.sort((a, b) => (price(b) - price(a)) || byDate(a, b));
+    else if (kartuSort === 'low') arr.sort((a, b) => (price(a) - price(b)) || byDate(a, b));
+    else arr.sort(byDate);
+    return arr;
+  }
+  function renderKartuStok() {
+    const data = computeKartuStok();
+    const inKat = r => r.kat === kartuKat && (r.tampil !== false);
+    const masukKat = data.masuk.filter(inKat), keluarKat = data.keluar.filter(inKat);
+    const countKat = k => data.masuk.filter(r => r.kat === k).length + data.keluar.filter(r => r.kat === k).length;
+    const rows = kartuSortRows(kartuView === 'masuk' ? masukKat : keluarKat, kartuView);
+    const shown = rows.slice(0, kartuLimit);
+    const fmtD = ts => ts ? new Date(ts).toLocaleDateString('id-ID') : '-';
+    const th = (txt, al) => `<th style="text-align:${al || 'left'}; padding:8px 10px; border-bottom:1.5px solid var(--line); font-size:11px; color:var(--ink-soft); text-transform:uppercase; letter-spacing:.03em; white-space:nowrap;">${txt}</th>`;
+    const td = (html, al, extra) => `<td style="padding:9px 10px; border-bottom:1px solid var(--line); text-align:${al || 'left'}; ${extra || ''}">${html}</td>`;
+    const mono = "font-family:'IBM Plex Mono',monospace; white-space:nowrap;";
+    const nameCell = r => `<div style="font-weight:600;">${escapeAttr(r.name)}${r.qty > 1 ? ` <span style="color:var(--ink-soft); font-weight:500;">&times;${r.qty}</span>` : ''}</div>${r.kode ? `<div style="font-size:11px; color:var(--ink-soft);">${escapeAttr(r.kode)}</div>` : ''}`;
+    let table;
+    if (kartuView === 'masuk') {
+      table = `<table style="width:100%; border-collapse:collapse; font-size:13px;"><thead><tr>${th('Tgl')}${th('Nama barang')}${th('Suplayer')}${th('Harga barang', 'right')}</tr></thead><tbody>${shown.map(r => {
+        const badge = r.ready
+          ? `<span class="bk-badge lunas">Ready${r.qty > 1 ? ' ' + r.sisa + '/' + r.qty : ''}</span>`
+          : `<span class="bk-badge" style="background:#eee; color:#666;">Terjual</span>`;
+        return `<tr>${td(fmtD(r.tgl), 'left', 'white-space:nowrap;')}${td(nameCell(r) + `<div style="margin-top:3px;">${badge}</div>`)}${td(escapeAttr(r.supplier) || '-')}${td(rupiah(r.harga), 'right', mono)}</tr>`;
+      }).join('')}</tbody></table>`;
+    } else {
+      table = `<table style="width:100%; border-collapse:collapse; font-size:13px;"><thead><tr>${th('Tgl')}${th('Nama barang')}${th('Harga jual', 'right')}${th('HPP', 'right')}${th('Nama konsumen')}</tr></thead><tbody>${shown.map(r => `<tr>${td(fmtD(r.tgl), 'left', 'white-space:nowrap;')}${td(nameCell(r))}${td(r.jual == null ? '<span style="color:var(--ink-soft);">dipakai</span>' : rupiah(r.jual), 'right', mono)}${td(rupiah(r.hpp), 'right', mono)}${td(escapeAttr(r.konsumen))}</tr>`).join('')}</tbody></table>`;
+    }
+    bodyEl.innerHTML = `
+      <div class="bk-filter" id="kartu-kat" style="margin-bottom:10px;">${KARTU_KAT.map(k => `<div class="bk-chip ${kartuKat === k.key ? 'active' : ''}" data-kk="${k.key}">${k.label} &middot; ${countKat(k.key)}</div>`).join('')}</div>
+      <div class="bk-filter" id="kartu-view" style="margin-bottom:10px;">
+        <div class="bk-chip ${kartuView === 'masuk' ? 'active' : ''}" data-kv="masuk">Barang masuk &middot; ${masukKat.length}</div>
+        <div class="bk-chip ${kartuView === 'keluar' ? 'active' : ''}" data-kv="keluar">Barang keluar &middot; ${keluarKat.length}</div>
+      </div>
+      <div class="bk-field" style="max-width:260px;">
+        <label>Urutkan</label>
+        <select id="kartu-sort" style="width:100%; border:1.5px solid var(--line); border-radius:12px; padding:9px 12px; font-size:13.5px; font-family:'Inter',sans-serif; background:#fff;">
+          ${KARTU_SORT.map(o => `<option value="${o.key}" ${kartuSort === o.key ? 'selected' : ''}>${o.label}</option>`).join('')}
+        </select>
+      </div>
+      <div class="bk-stok-note">${kartuView === 'masuk'
+        ? 'Barang masuk = pembelian dan hasil produksi/konversi. Status Ready/Terjual dihitung dari stok yang masih ada (barang yang sama dialokasikan dari pembelian paling lama).'
+        : 'Barang keluar = penjualan dan pemakaian sparepart untuk service (harga jual kosong, ditulis &ldquo;dipakai&rdquo;). HPP per satuan. Penyesuaian stok tidak ikut ditampilkan.'}</div>
+      ${rows.length ? `<div style="overflow-x:auto;">${table}</div>` : '<div class="bk-empty">Belum ada data.</div>'}
+      ${rows.length > shown.length ? `<button class="bk-btn ghost" id="kartu-more" style="margin-top:12px;">Tampilkan lebih banyak (${shown.length} dari ${rows.length})</button>` : ''}
+    `;
+    bodyEl.querySelectorAll('[data-kk]').forEach(el => el.addEventListener('click', () => { kartuKat = el.dataset.kk; kartuLimit = 200; renderKartuStok(); }));
+    bodyEl.querySelectorAll('[data-kv]').forEach(el => el.addEventListener('click', () => { kartuView = el.dataset.kv; kartuLimit = 200; renderKartuStok(); }));
+    document.getElementById('kartu-sort').addEventListener('change', e => { kartuSort = e.target.value; kartuLimit = 200; renderKartuStok(); });
+    const more = document.getElementById('kartu-more');
+    if (more) more.addEventListener('click', () => { kartuLimit += 300; renderKartuStok(); });
+  }
+
   function renderStok() {
     captureSearchFocus();
     const stockMap = computeStock();
