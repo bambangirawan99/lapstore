@@ -2061,7 +2061,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v8Des-c') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v11Des-a') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2863,6 +2863,14 @@ window.storage = {
         });
       }
     });
+    // Baris lain di form Pembelian yang BELUM disimpan juga ikut dihitung, supaya dua barang baru
+    // di satu transaksi tidak mendapat nomor yang sama.
+    try {
+      ((formState && formState.pembelian && formState.pembelian.items) || []).forEach(i => {
+        const m = (i.code || '').trim().match(re);
+        if (m) { const n = parseInt(m[1], 10); if (n > maxNum) maxNum = n; }
+      });
+    } catch (e) {}
     return maxNum + 1;
   }
   function generateItemCodeSequence(prefix, n) {
@@ -3276,6 +3284,20 @@ window.storage = {
       errEl.style.display = 'block';
       errEl.textContent = 'Isi minimal satu item dengan nama, jumlah, dan harga yang valid.';
       return;
+    }
+    if (type === 'pembelian') {
+      // Satu kode hanya boleh dipakai satu barang. Kalau dua barang BERBEDA dalam transaksi ini memakai kode yang sama, tolak.
+      const byKode = {};
+      validItems.forEach(i => {
+        const c = (i.code || '').trim().toUpperCase(); if (!c) return;
+        (byKode[c] = byKode[c] || new Set()).add((i.name || '').trim());
+      });
+      const kembarKode = Object.keys(byKode).filter(c => byKode[c].size > 1);
+      if (kembarKode.length) {
+        errEl.style.display = 'block';
+        errEl.textContent = `Kode barang kembar: ${kembarKode.map(c => c + ' dipakai ' + Array.from(byKode[c]).join(' dan ')).join('; ')}. Ganti salah satu kodenya (pilih kode lain di kolom Kode) sebelum menyimpan.`;
+        return;
+      }
     }
     errEl.style.display = 'none';
     const isEdit = !!editingTxnId;
@@ -10025,6 +10047,18 @@ window.storage = {
       seen[sig] = t.createdAt;
     });
     add('warn', 'Kemungkinan transaksi kembar (sama persis, selisih < 10 menit)', 'Mungkin tersimpan dua kali karena tombol ditekan berulang. Cek dan hapus yang dobel.', kembar);
+    // 6b. Kode barang kembar (satu kode dipakai lebih dari satu nama barang)
+    const kodeNama = {};
+    txns.forEach(t => {
+      if (isPenyesuaianStokTxn(t)) return;
+      ['items', 'hasil', 'bahan'].forEach(f => (t[f] || []).forEach(i => {
+        const c = (i.code || '').trim().toUpperCase(), n = (i.name || '').trim();
+        if (!c || !n || /^LPMTOKO/.test(c)) return;
+        const m = kodeNama[c] = kodeNama[c] || {};
+        m[n.toLowerCase()] = n;
+      }));
+    });
+    add('warn', 'Kode barang kembar (satu kode dipakai lebih dari satu barang)', 'Kode seharusnya unik per barang. Ganti salah satunya lewat tab Stok (edit barang) supaya Kartu Stok dan pencarian tidak tertukar. Stok dan HPP tidak terpengaruh karena dihitung per nama.', Object.keys(kodeNama).filter(c => Object.keys(kodeNama[c]).length > 1).map(c => `${c}: ${Object.values(kodeNama[c]).join(' / ')}`));
     // 7. Transaksi bernilai 0 / kosong
     add('info', 'Penjualan/pembelian bernilai Rp0 (bukan penyesuaian stok)', 'Bisa wajar untuk bonus/transfer, tapi cek bila tidak sengaja.', nonAdj.filter(t => (t.type === 'penjualan' || t.type === 'pembelian') && !(Number(t.total) > 0) && !t.linkedMinusOf).map(t => `${tgl(t.createdAt)} ${t.type} ${t.customerName || t.supplierName || ''} ${(t.items || []).map(i => i.name).join(', ').slice(0, 50)}`));
     // 8. Kas negatif
