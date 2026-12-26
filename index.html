@@ -2061,7 +2061,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v26Des-a') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v26Des-b') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -10066,7 +10066,7 @@ window.storage = {
     // 7. Transaksi bernilai 0 / kosong
     add('info', 'Penjualan/pembelian bernilai Rp0 (bukan penyesuaian stok)', 'Bisa wajar untuk bonus/transfer, tapi cek bila tidak sengaja.', nonAdj.filter(t => (t.type === 'penjualan' || t.type === 'pembelian') && !(Number(t.total) > 0) && !t.linkedMinusOf).map(t => `${tgl(t.createdAt)} ${t.type} ${t.customerName || t.supplierName || ''} ${(t.items || []).map(i => i.name).join(', ').slice(0, 50)}`));
     // 8. Kas negatif
-    let kas = 0; try { kas = computeKasTotal() + (typeof computeKoreksiKasTotal === 'function' ? computeKoreksiKasTotal() : 0); } catch (e) { kas = 0; }
+    let kas = 0; try { kas = computeKasTotal(); /* sudah termasuk Koreksi Kas, jangan ditambah lagi */ } catch (e) { kas = 0; }
     if (kas < 0) add('high', 'Saldo kas negatif', `Saldo kas terhitung ${rp(kas)}. Ada pemasukan yang belum dicatat, atau modal awal/koreksi kas belum diisi.`, null);
     // 9. Banyak revaluasi
     const rev = txns.filter(t => t.revaluasiHpp);
