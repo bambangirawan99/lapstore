@@ -2063,7 +2063,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-b') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-c') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2255,6 +2255,17 @@ window.storage = {
       kekayaanLoaded = true;
     } catch (e) { console.error('Gagal memuat data kekayaan', e); }
   }
+  // Kasbon pemilik: uang keluar kategori "Kasbon pemilik" dikurangi uang masuk "Pengembalian kasbon pemilik" di Arus Kas Mandiri = piutang pemilik (aset).
+  const KASBON_KELUAR = 'kasbon pemilik', KASBON_MASUK = 'pengembalian kasbon pemilik';
+  function computeKasbonPemilik() {
+    let keluar = 0, masuk = 0;
+    kasmMutasi.forEach(m => {
+      const k = (m.kategoriNama || '').trim().toLowerCase(), n = Number(m.nominal) || 0;
+      if (m.jenis === 'keluar' && k === KASBON_KELUAR) keluar += n;
+      else if (m.jenis === 'masuk' && k === KASBON_MASUK) masuk += n;
+    });
+    return { keluar, masuk, saldo: keluar - masuk };
+  }
   function computeKekayaan() {
     const kas = kasmAkunList().reduce((s, a) => s + kasmSaldoAkun(a.id, 'semua', false), 0);
     const stockMap = computeStock(); const hpp = computeHPP(); const reg = getItemCodeRegistry();
@@ -2268,9 +2279,10 @@ window.storage = {
     });
     const stok = stokLaptop + stokLain;
     const piutang = computePiutangTotalLap();
+    const piutangPemilik = computeKasbonPemilik().saldo;
     const asetTetap = asetTetapList.filter(x => x.status !== 'dihapus').reduce((s, x) => s + (Number(x.nilai) || 0), 0);
     const utang = computeUtangKekayaan().total;
-    return { kas, stok, stokLaptop, stokLain, piutang, asetTetap, utang, total: kas + stok + piutang + asetTetap - utang };
+    return { kas, stok, stokLaptop, stokLain, piutang, piutangPemilik, asetTetap, utang, total: kas + stok + piutang + piutangPemilik + asetTetap - utang };
   }
   // Simpan snapshot hari ini (ditimpa dengan angka terbaru). Tanpa force, tidak menulis ulang kalau baru <30 menit lalu.
   async function kekayaanSimpanSnapshot(force) {
@@ -2328,12 +2340,13 @@ window.storage = {
     const rows = [...snaps].reverse().slice(0, 60);
     const prevOf = (s) => { const i = snaps.indexOf(s); return i > 0 ? snaps[i - 1] : null; };
     bodyEl.innerHTML = `
-      <div class="bk-stok-note">Khusus Pemilik. Total kekayaan = <b>kas riil</b> (semua rekening di Arus Kas Mandiri) + <b>nilai stok</b> (pada HPP) + <b>piutang</b> + <b>aset tetap</b> (diisi manual) &minus; <b>utang</b>. Snapshot dicatat otomatis tiap hari.</div>
+      <div class="bk-stok-note">Khusus Pemilik. Total kekayaan = <b>kas riil</b> (semua rekening di Arus Kas Mandiri) + <b>nilai stok</b> (pada HPP) + <b>piutang</b> + <b>kasbon pemilik</b> + <b>aset tetap</b> (diisi manual) &minus; <b>utang</b>. Snapshot dicatat otomatis tiap hari.</div>
       <div class="bk-stats">
         <div class="bk-stat in"><div class="lbl">Total kekayaan sekarang</div><div class="val">${rupiah(cur.total)}</div></div>
         <div class="bk-stat"><div class="lbl">Kas riil (Arus Kas Mandiri)</div><div class="val">${rupiah(cur.kas)}</div></div>
         <div class="bk-stat"><div class="lbl">Nilai stok</div><div class="val">${rupiah(cur.stok)}</div><div class="lbl">Laptop ${rupiah(cur.stokLaptop)} &middot; Lainnya ${rupiah(cur.stokLain)}</div></div>
         <div class="bk-stat"><div class="lbl">Piutang</div><div class="val">${rupiah(cur.piutang)}</div></div>
+        <div class="bk-stat"><div class="lbl">Kasbon pemilik (piutang)</div><div class="val">${rupiah(cur.piutangPemilik)}</div><div class="lbl">dari kategori Kasbon pemilik di Arus Kas Mandiri</div></div>
         <div class="bk-stat"><div class="lbl">Aset tetap</div><div class="val">${rupiah(cur.asetTetap)}</div></div>
         <div class="bk-stat out"><div class="lbl">Utang (pengurang)</div><div class="val">${rupiah(cur.utang)}</div></div>
       </div>
@@ -2357,8 +2370,8 @@ window.storage = {
       <div class="bk-section-head" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>Riwayat snapshot</b>
         <button class="bk-btn" id="kek-snap" type="button">Simpan snapshot sekarang</button>
         <button class="bk-btn" id="kek-excel" type="button">Unduh Excel</button></div>
-      <div style="overflow-x:auto"><table class="bk-table" style="width:100%;font-size:13px"><thead><tr><th>Tanggal</th><th>Kas riil</th><th>Stok</th><th>Piutang</th><th>Aset tetap</th><th>Utang</th><th>Total</th><th>Perubahan</th></tr></thead><tbody>
-      ${rows.length ? rows.map(s => { const p = prevOf(s); const d = p ? s.total - p.total : null; return `<tr><td>${escapeAttr(s.tanggal)}</td><td>${rupiah(s.kas)}</td><td>${rupiah(s.stok)}</td><td>${rupiah(s.piutang)}</td><td>${rupiah(s.asetTetap)}</td><td>${rupiah(s.utang)}</td><td><b>${rupiah(s.total)}</b></td><td style="color:${d == null ? 'inherit' : d >= 0 ? 'var(--money-in)' : 'var(--money-out)'}">${d == null ? '-' : (d >= 0 ? '+' : '') + rupiah(d)}</td></tr>`; }).join('') : '<tr><td colspan="8" class="bk-empty">Belum ada snapshot.</td></tr>'}
+      <div style="overflow-x:auto"><table class="bk-table" style="width:100%;font-size:13px"><thead><tr><th>Tanggal</th><th>Kas riil</th><th>Stok</th><th>Piutang</th><th>Kasbon pemilik</th><th>Aset tetap</th><th>Utang</th><th>Total</th><th>Perubahan</th></tr></thead><tbody>
+      ${rows.length ? rows.map(s => { const p = prevOf(s); const d = p ? s.total - p.total : null; return `<tr><td>${escapeAttr(s.tanggal)}</td><td>${rupiah(s.kas)}</td><td>${rupiah(s.stok)}</td><td>${rupiah(s.piutang)}</td><td>${rupiah(s.piutangPemilik || 0)}</td><td>${rupiah(s.asetTetap)}</td><td>${rupiah(s.utang)}</td><td><b>${rupiah(s.total)}</b></td><td style="color:${d == null ? 'inherit' : d >= 0 ? 'var(--money-in)' : 'var(--money-out)'}">${d == null ? '-' : (d >= 0 ? '+' : '') + rupiah(d)}</td></tr>`; }).join('') : '<tr><td colspan="9" class="bk-empty">Belum ada snapshot.</td></tr>'}
       </tbody></table></div>`;
     const $ = id => document.getElementById(id);
     $('kek-nama').addEventListener('input', e => kekayaanForm.nama = e.target.value);
@@ -2386,7 +2399,7 @@ window.storage = {
     $('kek-excel').addEventListener('click', () => {
       if (!window.XLSX) { showToast('Modul Excel belum siap, coba lagi sebentar.'); return; }
       if (!snaps.length) { showToast('Belum ada snapshot.'); return; }
-      const data = snaps.map((s, i) => ({ 'Tanggal': s.tanggal, 'Kas riil': s.kas, 'Stok laptop': s.stokLaptop ?? '', 'Stok lainnya': s.stokLain ?? '', 'Nilai stok': s.stok, 'Piutang': s.piutang, 'Aset tetap': s.asetTetap, 'Utang': s.utang, 'Total kekayaan': s.total, 'Perubahan vs sebelumnya': i ? s.total - snaps[i - 1].total : '' }));
+      const data = snaps.map((s, i) => ({ 'Tanggal': s.tanggal, 'Kas riil': s.kas, 'Stok laptop': s.stokLaptop ?? '', 'Stok lainnya': s.stokLain ?? '', 'Nilai stok': s.stok, 'Piutang': s.piutang, 'Kasbon pemilik': s.piutangPemilik || 0, 'Aset tetap': s.asetTetap, 'Utang': s.utang, 'Total kekayaan': s.total, 'Perubahan vs sebelumnya': i ? s.total - snaps[i - 1].total : '' }));
       const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), 'Kekayaan');
       XLSX.writeFile(wb, 'kekayaan-lapstore-' + kekDateKey() + '.xlsx');
     });
