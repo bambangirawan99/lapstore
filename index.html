@@ -2063,7 +2063,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-c') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-d') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2139,7 +2139,7 @@ window.storage = {
   }
   function pjmCatatKas(p, ke) { // adakah catatan uang keluar di Arus Kas Mandiri sebesar cicilan pada bulan jatuh tempo?
     const mk = pjmDueDate(p.mulai, ke - 1).slice(0, 7);
-    return kasmMutasi.some(m => m.jenis === 'keluar' && (m.tanggal || '').slice(0, 7) === mk && Math.round(Number(m.nominal)) === Math.round(Number(p.cicilan)));
+    return kasmMutasi.some(m => m.jenis === 'keluar' && (m.tanggal || '').slice(0, 7) === mk && (() => { const n = Math.round(Number(m.nominal)); const c = Math.round(Number(p.cicilan)); return n >= c && n <= c + 5000; })()); // toleransi biaya transfer bank
   }
   // Utang total untuk Kekayaan: sisa pokok semua pinjaman + catatan utang lama yang belum digantikan pinjaman.
   function computeUtangKekayaan() {
