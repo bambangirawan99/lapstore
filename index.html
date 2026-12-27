@@ -674,6 +674,7 @@ window.storage = {
     { id: 'laporan', label: 'Laporan' },
     { id: 'aruskasmandiri', label: 'Arus Kas Mandiri' },
     { id: 'kekayaan', label: 'Kekayaan', ownerOnly: true },
+    { id: 'pinjaman', label: 'Pinjaman', ownerOnly: true },
     { id: 'koreksikas', label: 'Koreksi Kas', ownerOnly: true },
     { id: 'migrasi', label: 'Migrasi Data', ownerOnly: true },
     { id: 'cari', label: 'Cari' },
@@ -2062,7 +2063,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-a') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-b') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2085,6 +2086,157 @@ window.storage = {
     return { masuk, keluar, saldo: masuk - keluar };
   }
 
+  // ---------- PINJAMAN (khusus pemilik): cicilan bank/BPRS dengan hitung bunga & sisa utang otomatis ----------
+  // Input: pokok pinjaman, cicilan per bulan, lama (bulan), tanggal cicilan pertama. Sisanya dihitung otomatis:
+  // total bayar, total bunga, bunga flat & efektif per tahun, jadwal cicilan, dan sisa pokok yang berkurang sendiri tiap jatuh tempo.
+  let pinjamanList = [];
+  let pinjamanForm = { kreditur: '', keterangan: '', pokok: '', cicilan: '', tenor: '', mulai: '', ganti: '' };
+  let pinjamanOpen = {};
+  async function loadPinjaman() {
+    try {
+      const r = await window.storage.list('pinjaman:', true);
+      pinjamanList = ((r && r.keys) || []).map(k => { try { return JSON.parse(r.valueByKey[k]); } catch (e) { return null; } }).filter(Boolean)
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    } catch (e) { console.error('Gagal memuat pinjaman', e); }
+  }
+  function pjmAktif() { return pinjamanList.filter(p => p.status !== 'dihapus'); }
+  function pjmDueDate(mulai, i) { // i = 0 untuk cicilan pertama; hari dijaga tetap, dipotong ke akhir bulan bila perlu
+    const [y, m, d] = mulai.split('-').map(Number);
+    const tot = (m - 1) + i; const yy = y + Math.floor(tot / 12), mm = ((tot % 12) + 12) % 12;
+    const last = new Date(yy, mm + 1, 0).getDate();
+    return yy + '-' + String(mm + 1).padStart(2, '0') + '-' + String(Math.min(d, last)).padStart(2, '0');
+  }
+  function pjmHitung(pokok, cicilan, tenor) {
+    pokok = Number(pokok) || 0; cicilan = Number(cicilan) || 0; tenor = Math.round(Number(tenor) || 0);
+    if (pokok <= 0 || cicilan <= 0 || tenor <= 0) return null;
+    const total = cicilan * tenor, bunga = total - pokok;
+    const flatThn = (bunga / pokok) / (tenor / 12) * 100;
+    let r = 0;
+    if (bunga > 0) { // bunga efektif bulanan (anuitas): cari r sehingga nilai kini semua cicilan = pokok
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 120; i++) { const mid = (lo + hi) / 2; const pv = cicilan * (1 - Math.pow(1 + mid, -tenor)) / mid; if (pv > pokok) lo = mid; else hi = mid; }
+      r = (lo + hi) / 2;
+    }
+    const jadwal = []; let saldo = pokok;
+    for (let k = 1; k <= tenor; k++) {
+      const b = r > 0 ? saldo * r : Math.max(0, bunga) / tenor; // r=0: bunga dibagi rata
+      let po = cicilan - b; if (k === tenor) po = saldo;
+      saldo = Math.max(0, saldo - po);
+      jadwal.push({ ke: k, bunga: Math.max(0, cicilan - po), pokok: po, saldo });
+    }
+    return { pokok, cicilan, tenor, total, bunga, flatThn, efektifThn: (Math.pow(1 + r, 12) - 1) * 100, nominalThn: r * 12 * 100, r, jadwal };
+  }
+  // Status per hari ini: cicilan yang jatuh tempo sampai hari ini dianggap sudah berjalan, sisa pokok turun otomatis.
+  function pjmStatus(p, hariIni) {
+    const h = pjmHitung(p.pokok, p.cicilan, p.tenor); if (!h) return null;
+    hariIni = hariIni || kekDateKey();
+    let sudah = 0;
+    for (let i = 0; i < h.tenor; i++) { if (pjmDueDate(p.mulai, i) <= hariIni) sudah++; else break; }
+    const sisaPokok = sudah === 0 ? h.pokok : h.jadwal[sudah - 1].saldo;
+    const bungaSudah = h.jadwal.slice(0, sudah).reduce((s, x) => s + x.bunga, 0);
+    return Object.assign({ h, sudah, sisaPokok, sisaKewajiban: (h.tenor - sudah) * h.cicilan, bungaSudah, bungaSisa: h.bunga - bungaSudah,
+      berikut: sudah < h.tenor ? pjmDueDate(p.mulai, sudah) : null, lunas: sudah >= h.tenor });
+  }
+  function pjmCatatKas(p, ke) { // adakah catatan uang keluar di Arus Kas Mandiri sebesar cicilan pada bulan jatuh tempo?
+    const mk = pjmDueDate(p.mulai, ke - 1).slice(0, 7);
+    return kasmMutasi.some(m => m.jenis === 'keluar' && (m.tanggal || '').slice(0, 7) === mk && Math.round(Number(m.nominal)) === Math.round(Number(p.cicilan)));
+  }
+  // Utang total untuk Kekayaan: sisa pokok semua pinjaman + catatan utang lama yang belum digantikan pinjaman.
+  function computeUtangKekayaan() {
+    const diganti = new Set(pjmAktif().map(p => p.gantiUtangId).filter(Boolean));
+    const lama = utangList.filter(u => !diganti.has(u.id)).reduce((s, u) => s + (Number(u.sisaUtang) || 0), 0);
+    const baru = pjmAktif().reduce((s, p) => { const st = pjmStatus(p); return s + (st ? st.sisaPokok : 0); }, 0);
+    return { lama, baru, total: lama + baru };
+  }
+  function pjmPreviewHtml() {
+    const h = pjmHitung(pinjamanForm.pokok, pinjamanForm.cicilan, pinjamanForm.tenor);
+    if (!h) return 'Isi pokok pinjaman, cicilan per bulan, dan lama cicilan untuk melihat hitungan bunga.';
+    return `Total yang dibayar <b>${rupiah(h.total)}</b> &middot; Total bunga <b>${rupiah(h.bunga)}</b> (${(h.bunga / h.pokok * 100).toFixed(1)}% dari pokok)<br>
+      Bunga flat <b>${h.flatThn.toFixed(2)}% /tahun</b> &middot; Bunga efektif (anuitas) <b>${h.nominalThn.toFixed(2)}% /tahun</b>${h.bunga < 0 ? '<br><span style="color:var(--money-out)">Cicilan &times; lama lebih kecil dari pokok, cek angkanya.</span>' : ''}`;
+  }
+  function renderPinjaman() {
+    if (!isOwner()) { activeTab = 'dashboard'; return renderBody(); }
+    if (!kekayaanLoaded) { bodyEl.innerHTML = '<div class="bk-empty">Memuat data pinjaman...</div>'; loadKekayaan().then(() => { if (activeTab === 'pinjaman') renderPinjaman(); }); return; }
+    const hariIni = kekDateKey();
+    const aktif = pjmAktif();
+    const sts = aktif.map(p => ({ p, st: pjmStatus(p, hariIni) })).filter(x => x.st);
+    const sum = f => sts.reduce((s, x) => s + f(x.st), 0);
+    const utangLama = utangList.filter(u => !aktif.some(p => p.gantiUtangId === u.id));
+    const fmtTgl = (t) => { const [y, m, d] = t.split('-'); return d + '/' + m + '/' + y; };
+    const kartuHtml = ({ p, st }) => {
+      const pct = Math.round(st.sudah / st.h.tenor * 100); const open = !!pinjamanOpen[p.id];
+      return `<div class="bk-card" data-pjm="${escapeAttr(p.id)}" style="padding:12px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><div><b>${escapeAttr(p.kreditur)}</b> ${p.keterangan ? '&middot; ' + escapeAttr(p.keterangan) : ''}<div class="lbl" style="font-size:12px">Pokok ${rupiah(st.h.pokok)} &middot; cicilan ${rupiah(st.h.cicilan)} &times; ${st.h.tenor} bulan &middot; mulai ${fmtTgl(p.mulai)}</div></div>
+        <div style="text-align:right"><div class="lbl" style="font-size:12px">${st.lunas ? 'LUNAS' : 'Cicilan ke-' + st.sudah + ' dari ' + st.h.tenor}</div><b>Sisa pokok ${rupiah(st.sisaPokok)}</b></div></div>
+        <div style="height:8px;background:var(--line);border-radius:6px;margin:10px 0;overflow:hidden"><div style="width:${pct}%;height:100%;background:var(--accent,#1f3a5f)"></div></div>
+        <div class="bk-stats">
+          <div class="bk-stat"><div class="lbl">Sisa kewajiban (sisa cicilan)</div><div class="val">${rupiah(st.sisaKewajiban)}</div></div>
+          <div class="bk-stat"><div class="lbl">Total bunga</div><div class="val">${rupiah(st.h.bunga)}</div><div class="lbl">flat ${st.h.flatThn.toFixed(2)}%/thn &middot; efektif ${st.h.nominalThn.toFixed(2)}%/thn</div></div>
+          <div class="bk-stat"><div class="lbl">Bunga sudah / sisa</div><div class="val" style="font-size:15px">${rupiah(st.bungaSudah)} / ${rupiah(st.bungaSisa)}</div></div>
+          <div class="bk-stat"><div class="lbl">Jatuh tempo berikutnya</div><div class="val" style="font-size:15px">${st.berikut ? fmtTgl(st.berikut) : '-'}</div></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="bk-btn pjm-toggle" type="button">${open ? 'Sembunyikan jadwal' : 'Lihat jadwal cicilan'}</button><button class="bk-btn pjm-del" type="button">Hapus</button></div>
+        ${open ? `<div style="overflow-x:auto;margin-top:10px"><table class="bk-table" style="width:100%;font-size:13px"><thead><tr><th>Ke</th><th>Jatuh tempo</th><th>Cicilan</th><th>Pokok</th><th>Bunga</th><th>Sisa pokok</th><th>Status</th></tr></thead><tbody>${st.h.jadwal.map(j => {
+          const due = pjmDueDate(p.mulai, j.ke - 1); const lewat = due <= hariIni; const tercatat = lewat && pjmCatatKas(p, j.ke);
+          return `<tr><td>${j.ke}</td><td>${fmtTgl(due)}</td><td>${rupiah(st.h.cicilan)}</td><td>${rupiah(j.pokok)}</td><td>${rupiah(j.bunga)}</td><td>${rupiah(j.saldo)}</td><td>${lewat ? (tercatat ? 'Berjalan, ada catatan kas' : '<span style="color:var(--money-out)">Berjalan, belum ada catatan kas</span>') : 'Akan datang'}</td></tr>`;
+        }).join('')}</tbody></table></div><div class="bk-stok-note">"Catatan kas" = ada uang keluar sebesar cicilan di Arus Kas Mandiri pada bulan itu. Sisa pokok memakai hitungan anuitas dari bunga efektif di atas.</div>` : ''}
+      </div>`;
+    };
+    bodyEl.innerHTML = `
+      <div class="bk-stok-note">Khusus Pemilik. Catat pinjaman sekali, sisanya otomatis: total bayar, bunga, jadwal, dan sisa pokok yang turun sendiri setiap tanggal jatuh tempo. Nilai ini dipakai di tab <b>Kekayaan</b> sebagai utang. Pembayaran tetap dicatat di Arus Kas Mandiri seperti biasa.</div>
+      <div class="bk-stats">
+        <div class="bk-stat out"><div class="lbl">Sisa pokok semua pinjaman</div><div class="val">${rupiah(sum(s => s.sisaPokok))}</div></div>
+        <div class="bk-stat"><div class="lbl">Sisa kewajiban (sisa cicilan)</div><div class="val">${rupiah(sum(s => s.sisaKewajiban))}</div></div>
+        <div class="bk-stat"><div class="lbl">Bunga yang masih akan dibayar</div><div class="val">${rupiah(sum(s => s.bungaSisa))}</div></div>
+        <div class="bk-stat"><div class="lbl">Cicilan per bulan</div><div class="val">${rupiah(sts.filter(x => !x.st.lunas).reduce((s, x) => s + x.st.h.cicilan, 0))}</div></div>
+      </div>
+      ${utangLama.length ? `<div class="bk-stok-note">Catatan utang lama (manual) yang masih dihitung di Kekayaan: ${utangLama.map(u => escapeAttr(u.kreditur) + ' ' + rupiah(u.sisaUtang)).join(', ')}. Pilih "Gantikan catatan utang lama" di form agar tidak terhitung dua kali.</div>` : ''}
+      <div class="bk-section-head"><b>Tambah pinjaman</b></div>
+      <div class="bk-card" style="padding:12px">
+        <div class="bk-field"><label>Pemberi pinjaman</label><input id="pjm-kreditur" type="text" value="${escapeAttr(pinjamanForm.kreditur)}" placeholder="mis. BPRS"></div>
+        <div class="bk-field"><label>Keterangan (opsional)</label><input id="pjm-ket" type="text" value="${escapeAttr(pinjamanForm.keterangan)}" placeholder="mis. Gadai mobil Ogi"></div>
+        <div class="bk-field"><label>Pokok pinjaman (Rp)</label><input id="pjm-pokok" type="number" min="0" inputmode="numeric" value="${escapeAttr(pinjamanForm.pokok)}"></div>
+        <div class="bk-field"><label>Cicilan per bulan (Rp)</label><input id="pjm-cicilan" type="number" min="0" inputmode="numeric" value="${escapeAttr(pinjamanForm.cicilan)}"></div>
+        <div class="bk-field"><label>Lama cicilan (bulan)</label><input id="pjm-tenor" type="number" min="1" inputmode="numeric" value="${escapeAttr(pinjamanForm.tenor)}"></div>
+        <div class="bk-field"><label>Tanggal cicilan pertama</label><input id="pjm-mulai" type="date" value="${escapeAttr(pinjamanForm.mulai)}"></div>
+        <div class="bk-field"><label>Gantikan catatan utang lama (opsional)</label><select id="pjm-ganti"><option value="">Tidak</option>${utangList.filter(u => !aktif.some(p => p.gantiUtangId === u.id)).map(u => `<option value="${escapeAttr(u.id)}" ${pinjamanForm.ganti === u.id ? 'selected' : ''}>${escapeAttr(u.kreditur)} - ${escapeAttr(u.keterangan || u.jenis || '')} (sisa ${rupiah(u.sisaUtang)})</option>`).join('')}</select></div>
+        <div id="pjm-prev" class="bk-stok-note">${pjmPreviewHtml()}</div>
+        <div id="pjm-err" class="bk-error" style="display:none"></div>
+        <button class="bk-btn primary" id="pjm-add" type="button">Simpan pinjaman</button>
+      </div>
+      <div class="bk-section-head"><b>Daftar pinjaman</b></div>
+      ${sts.length ? sts.map(kartuHtml).join('') : '<div class="bk-empty">Belum ada pinjaman.</div>'}`;
+    const $ = id => document.getElementById(id);
+    const bind = (id, key) => $(id).addEventListener('input', e => { pinjamanForm[key] = e.target.value; $('pjm-prev').innerHTML = pjmPreviewHtml(); });
+    bind('pjm-kreditur', 'kreditur'); bind('pjm-ket', 'keterangan'); bind('pjm-pokok', 'pokok'); bind('pjm-cicilan', 'cicilan'); bind('pjm-tenor', 'tenor'); bind('pjm-mulai', 'mulai');
+    $('pjm-ganti').addEventListener('change', e => pinjamanForm.ganti = e.target.value);
+    $('pjm-add').addEventListener('click', async () => {
+      const errEl = $('pjm-err'); const f = pinjamanForm;
+      const h = pjmHitung(f.pokok, f.cicilan, f.tenor);
+      if (!f.kreditur.trim()) { errEl.style.display = 'block'; errEl.textContent = 'Isi pemberi pinjaman.'; return; }
+      if (!h) { errEl.style.display = 'block'; errEl.textContent = 'Isi pokok, cicilan, dan lama cicilan dengan angka yang valid.'; return; }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(f.mulai)) { errEl.style.display = 'block'; errEl.textContent = 'Isi tanggal cicilan pertama.'; return; }
+      if (h.bunga < 0) { errEl.style.display = 'block'; errEl.textContent = 'Cicilan x lama lebih kecil dari pokok pinjaman. Periksa angkanya.'; return; }
+      errEl.style.display = 'none';
+      const e = { id: uid(), kreditur: f.kreditur.trim(), keterangan: f.keterangan.trim(), pokok: Math.round(h.pokok), cicilan: Math.round(h.cicilan), tenor: h.tenor, mulai: f.mulai,
+        gantiUtangId: f.ganti || null, status: 'aktif', createdAt: Date.now(), createdBy: currentUser ? currentUser.email : null };
+      const ok = await window.storage.set('pinjaman:' + e.id, JSON.stringify(e), true);
+      if (!ok) { errEl.style.display = 'block'; errEl.textContent = 'Gagal menyimpan, coba lagi.'; return; }
+      pinjamanList.push(e); pinjamanForm = { kreditur: '', keterangan: '', pokok: '', cicilan: '', tenor: '', mulai: '', ganti: '' };
+      await kekayaanSimpanSnapshot(true); renderPinjaman(); showToast('Pinjaman tersimpan.');
+    });
+    document.querySelectorAll('[data-pjm] .pjm-toggle').forEach(b => b.addEventListener('click', () => { const id = b.closest('[data-pjm]').dataset.pjm; pinjamanOpen[id] = !pinjamanOpen[id]; renderPinjaman(); }));
+    document.querySelectorAll('[data-pjm] .pjm-del').forEach(b => b.addEventListener('click', () => {
+      const p = pinjamanList.find(x => x.id === b.closest('[data-pjm]').dataset.pjm); if (!p) return;
+      showConfirm(`Hapus pinjaman "${p.kreditur}" (${rupiah(p.pokok)})? Sisa utangnya tidak lagi dihitung di Kekayaan.`, async () => {
+        p.status = 'dihapus'; p.deletedAt = Date.now(); p.deletedBy = currentUser ? currentUser.email : null;
+        const ok = await window.storage.set('pinjaman:' + p.id, JSON.stringify(p), true);
+        if (!ok) { p.status = 'aktif'; showToast('Gagal menghapus, coba lagi.'); return; }
+        await kekayaanSimpanSnapshot(true); renderPinjaman(); showToast('Pinjaman dihapus.');
+      });
+    }));
+  }
+
   // ---------- KEKAYAAN (khusus pemilik): total harta + snapshot untuk memantau pertumbuhan valuasi ----------
   // Kas riil = total saldo semua rekening di tab Arus Kas Mandiri. Stok = persediaan pada HPP. Piutang = penjualan/tagihan belum lunas.
   // Aset tetap diisi manual. Utang dikurangkan. Snapshot harian disimpan otomatis di 'kekayaan-snap:YYYY-MM-DD'.
@@ -2099,6 +2251,7 @@ window.storage = {
       const parse = (r) => ((r && r.keys) || []).map(k => { try { return JSON.parse(r.valueByKey[k]); } catch (e) { return null; } }).filter(Boolean);
       kekayaanSnaps = parse(s).sort((x, y) => (x.tanggal || '').localeCompare(y.tanggal || ''));
       asetTetapList = parse(a).sort((x, y) => (x.createdAt || 0) - (y.createdAt || 0));
+      await loadPinjaman();
       kekayaanLoaded = true;
     } catch (e) { console.error('Gagal memuat data kekayaan', e); }
   }
@@ -2116,7 +2269,7 @@ window.storage = {
     const stok = stokLaptop + stokLain;
     const piutang = computePiutangTotalLap();
     const asetTetap = asetTetapList.filter(x => x.status !== 'dihapus').reduce((s, x) => s + (Number(x.nilai) || 0), 0);
-    const utang = computeKewajibanTotal();
+    const utang = computeUtangKekayaan().total;
     return { kas, stok, stokLaptop, stokLain, piutang, asetTetap, utang, total: kas + stok + piutang + asetTetap - utang };
   }
   // Simpan snapshot hari ini (ditimpa dengan angka terbaru). Tanpa force, tidak menulis ulang kalau baru <30 menit lalu.
@@ -2241,7 +2394,7 @@ window.storage = {
   }
 
   function renderBody() {
-    if ((activeTab === 'migrasi' || activeTab === 'koreksikas' || activeTab === 'kekayaan') && !isOwner()) {
+    if ((activeTab === 'migrasi' || activeTab === 'koreksikas' || activeTab === 'kekayaan' || activeTab === 'pinjaman') && !isOwner()) {
       activeTab = 'dashboard';
     }
     if (activeTab === 'dashboard') return renderDashboard();
@@ -2257,6 +2410,7 @@ window.storage = {
     if (activeTab === 'aruskasmandiri') return renderArusKasMandiri();
     if (activeTab === 'koreksikas') return renderKoreksiKas();
     if (activeTab === 'kekayaan') return renderKekayaan();
+    if (activeTab === 'pinjaman') return renderPinjaman();
     if (activeTab === 'migrasi') return renderMigrasiData();
     if (activeTab === 'cari') return renderCari();
   }
