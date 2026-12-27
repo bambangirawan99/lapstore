@@ -673,6 +673,7 @@ window.storage = {
     { id: 'riwayat', label: 'Riwayat' },
     { id: 'laporan', label: 'Laporan' },
     { id: 'aruskasmandiri', label: 'Arus Kas Mandiri' },
+    { id: 'kekayaan', label: 'Kekayaan', ownerOnly: true },
     { id: 'koreksikas', label: 'Koreksi Kas', ownerOnly: true },
     { id: 'migrasi', label: 'Migrasi Data', ownerOnly: true },
     { id: 'cari', label: 'Cari' },
@@ -2061,7 +2062,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v26Des-b') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-a') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2084,8 +2085,163 @@ window.storage = {
     return { masuk, keluar, saldo: masuk - keluar };
   }
 
+  // ---------- KEKAYAAN (khusus pemilik): total harta + snapshot untuk memantau pertumbuhan valuasi ----------
+  // Kas riil = total saldo semua rekening di tab Arus Kas Mandiri. Stok = persediaan pada HPP. Piutang = penjualan/tagihan belum lunas.
+  // Aset tetap diisi manual. Utang dikurangkan. Snapshot harian disimpan otomatis di 'kekayaan-snap:YYYY-MM-DD'.
+  let kekayaanSnaps = [];
+  let asetTetapList = [];
+  let kekayaanLoaded = false;
+  let kekayaanForm = { nama: '', nilai: '', catatan: '' };
+  function kekDateKey(d) { d = d || new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  async function loadKekayaan() {
+    try {
+      const [s, a] = await Promise.all([window.storage.list('kekayaan-snap:', true), window.storage.list('aset-tetap:', true)]);
+      const parse = (r) => ((r && r.keys) || []).map(k => { try { return JSON.parse(r.valueByKey[k]); } catch (e) { return null; } }).filter(Boolean);
+      kekayaanSnaps = parse(s).sort((x, y) => (x.tanggal || '').localeCompare(y.tanggal || ''));
+      asetTetapList = parse(a).sort((x, y) => (x.createdAt || 0) - (y.createdAt || 0));
+      kekayaanLoaded = true;
+    } catch (e) { console.error('Gagal memuat data kekayaan', e); }
+  }
+  function computeKekayaan() {
+    const kas = kasmAkunList().reduce((s, a) => s + kasmSaldoAkun(a.id, 'semua', false), 0);
+    const stockMap = computeStock(); const hpp = computeHPP(); const reg = getItemCodeRegistry();
+    let stokLaptop = 0, stokLain = 0;
+    Object.values(stockMap).forEach(r => {
+      if (/^Jasa Service Laptop/i.test(r.name)) return;
+      if (deletedStokNames.has(r.name.trim().toLowerCase())) return;
+      if (!(r.qty > 0)) return;
+      const v = r.qty * hpp.getCurrentUnitCost(r.name);
+      if (stokKategoriOf(reg.byName[r.name.trim().toLowerCase()] || '') === 'laptop') stokLaptop += v; else stokLain += v;
+    });
+    const stok = stokLaptop + stokLain;
+    const piutang = computePiutangTotalLap();
+    const asetTetap = asetTetapList.filter(x => x.status !== 'dihapus').reduce((s, x) => s + (Number(x.nilai) || 0), 0);
+    const utang = computeKewajibanTotal();
+    return { kas, stok, stokLaptop, stokLain, piutang, asetTetap, utang, total: kas + stok + piutang + asetTetap - utang };
+  }
+  // Simpan snapshot hari ini (ditimpa dengan angka terbaru). Tanpa force, tidak menulis ulang kalau baru <30 menit lalu.
+  async function kekayaanSimpanSnapshot(force) {
+    if (!isOwner()) return false;
+    const now = Date.now(), key = kekDateKey();
+    const ex = kekayaanSnaps.find(s => s.tanggal === key);
+    if (!force && ex && now - (ex.at || 0) < 30 * 60 * 1000) return false;
+    const snap = Object.assign({ tanggal: key }, computeKekayaan(), { at: now, by: currentUser ? currentUser.email : null });
+    const ok = await window.storage.set('kekayaan-snap:' + key, JSON.stringify(snap), true);
+    if (!ok) return false;
+    const i = kekayaanSnaps.findIndex(s => s.tanggal === key);
+    if (i >= 0) kekayaanSnaps[i] = snap; else kekayaanSnaps.push(snap);
+    kekayaanSnaps.sort((x, y) => (x.tanggal || '').localeCompare(y.tanggal || ''));
+    return true;
+  }
+  async function kekayaanAutoSnapshot() {
+    try { if (!kekayaanLoaded) await loadKekayaan(); if (kekayaanLoaded) await kekayaanSimpanSnapshot(false); } catch (e) { console.error(e); }
+  }
+  function kekChartSvg(snaps) {
+    if (snaps.length < 2) return '<div class="bk-empty">Grafik muncul setelah ada minimal 2 hari snapshot. Snapshot dicatat otomatis setiap hari saat Pemilik membuka aplikasi.</div>';
+    const W = 640, H = 220, pl = 12, pr = 12, pt = 16, pb = 26;
+    const vals = snaps.map(s => Number(s.total) || 0);
+    let mn = Math.min(...vals), mx = Math.max(...vals); if (mx === mn) { mx += 1; mn -= 1; }
+    const x = i => pl + (W - pl - pr) * (snaps.length === 1 ? 0 : i / (snaps.length - 1));
+    const y = v => pt + (H - pt - pb) * (1 - (v - mn) / (mx - mn));
+    const pts = snaps.map((s, i) => x(i).toFixed(1) + ',' + y(vals[i]).toFixed(1)).join(' ');
+    const dots = snaps.map((s, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(vals[i]).toFixed(1)}" r="4" fill="var(--accent, #1f3a5f)" stroke="#fff" stroke-width="2"><title>${escapeAttr(s.tanggal)}: ${escapeAttr(rupiah(vals[i]))}</title></circle>`).join('');
+    return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;max-height:260px" role="img" aria-label="Grafik total kekayaan">
+      <line x1="${pl}" y1="${H - pb}" x2="${W - pr}" y2="${H - pb}" stroke="var(--line, #d9e1ea)" stroke-width="1"/>
+      <polyline points="${pts}" fill="none" stroke="var(--accent, #1f3a5f)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>${dots}
+      <text x="${pl}" y="${H - 8}" font-size="11" fill="#6b7a8a">${escapeAttr(snaps[0].tanggal)}</text>
+      <text x="${W - pr}" y="${H - 8}" font-size="11" fill="#6b7a8a" text-anchor="end">${escapeAttr(snaps[snaps.length - 1].tanggal)}</text>
+      <text x="${pl}" y="11" font-size="11" fill="#6b7a8a">${escapeAttr(rupiah(mx))}</text>
+      <text x="${W - pr}" y="11" font-size="11" fill="#6b7a8a" text-anchor="end">terendah ${escapeAttr(rupiah(mn))}</text></svg>`;
+  }
+  function kekDeltaHtml(now, then, label) {
+    if (!then) return `<div class="bk-stat"><div class="lbl">${label}</div><div class="val" style="font-size:15px">belum ada data</div></div>`;
+    const d = now - then.total; const pct = then.total ? (d / Math.abs(then.total)) * 100 : 0;
+    return `<div class="bk-stat ${d >= 0 ? 'in' : 'out'}"><div class="lbl">${label} (sejak ${escapeAttr(then.tanggal)})</div><div class="val">${d >= 0 ? '+' : ''}${rupiah(d)}</div><div class="lbl">${d >= 0 ? '+' : ''}${pct.toFixed(1)}%</div></div>`;
+  }
+  function renderKekayaan(skipAuto) {
+    if (!isOwner()) { activeTab = 'dashboard'; return renderBody(); }
+    if (!kekayaanLoaded) {
+      bodyEl.innerHTML = '<div class="bk-empty">Memuat data kekayaan...</div>';
+      loadKekayaan().then(() => { if (activeTab === 'kekayaan') renderKekayaan(); });
+      return;
+    }
+    const cur = computeKekayaan();
+    const snaps = kekayaanSnaps;
+    const hariIni = kekDateKey();
+    const dayMs = 86400000;
+    const findBefore = (days) => { const batas = kekDateKey(new Date(Date.now() - days * dayMs)); let r = null; snaps.forEach(s => { if (s.tanggal <= batas && s.tanggal < hariIni) r = s; }); return r; };
+    const pertama = snaps.find(s => s.tanggal < hariIni) || null;
+    const aset = asetTetapList.filter(x => x.status !== 'dihapus');
+    const rows = [...snaps].reverse().slice(0, 60);
+    const prevOf = (s) => { const i = snaps.indexOf(s); return i > 0 ? snaps[i - 1] : null; };
+    bodyEl.innerHTML = `
+      <div class="bk-stok-note">Khusus Pemilik. Total kekayaan = <b>kas riil</b> (semua rekening di Arus Kas Mandiri) + <b>nilai stok</b> (pada HPP) + <b>piutang</b> + <b>aset tetap</b> (diisi manual) &minus; <b>utang</b>. Snapshot dicatat otomatis tiap hari.</div>
+      <div class="bk-stats">
+        <div class="bk-stat in"><div class="lbl">Total kekayaan sekarang</div><div class="val">${rupiah(cur.total)}</div></div>
+        <div class="bk-stat"><div class="lbl">Kas riil (Arus Kas Mandiri)</div><div class="val">${rupiah(cur.kas)}</div></div>
+        <div class="bk-stat"><div class="lbl">Nilai stok</div><div class="val">${rupiah(cur.stok)}</div><div class="lbl">Laptop ${rupiah(cur.stokLaptop)} &middot; Lainnya ${rupiah(cur.stokLain)}</div></div>
+        <div class="bk-stat"><div class="lbl">Piutang</div><div class="val">${rupiah(cur.piutang)}</div></div>
+        <div class="bk-stat"><div class="lbl">Aset tetap</div><div class="val">${rupiah(cur.asetTetap)}</div></div>
+        <div class="bk-stat out"><div class="lbl">Utang (pengurang)</div><div class="val">${rupiah(cur.utang)}</div></div>
+      </div>
+      <div class="bk-section-head"><b>Pertumbuhan</b></div>
+      <div class="bk-stats">
+        ${kekDeltaHtml(cur.total, findBefore(7), '7 hari')}
+        ${kekDeltaHtml(cur.total, findBefore(30), '30 hari')}
+        ${kekDeltaHtml(cur.total, pertama, 'Sejak snapshot pertama')}
+      </div>
+      <div class="bk-card" style="padding:12px">${kekChartSvg(snaps)}</div>
+      <div class="bk-section-head" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>Aset tetap (manual)</b></div>
+      <div class="bk-stok-note">Isi barang berharga non-stok, misalnya komputer kantor, rak, kendaraan, deposit sewa. Nilai ikut ke total kekayaan.</div>
+      <div class="bk-card" style="padding:12px">
+        <div class="bk-field"><label>Nama aset</label><input id="kek-nama" type="text" value="${escapeAttr(kekayaanForm.nama)}" placeholder="mis. Rak etalase"></div>
+        <div class="bk-field"><label>Nilai (Rp)</label><input id="kek-nilai" type="number" min="0" inputmode="numeric" value="${escapeAttr(kekayaanForm.nilai)}"></div>
+        <div class="bk-field"><label>Catatan (opsional)</label><input id="kek-cat" type="text" value="${escapeAttr(kekayaanForm.catatan)}"></div>
+        <div id="kek-err" class="bk-error" style="display:none"></div>
+        <button class="bk-btn primary" id="kek-add" type="button">Tambah aset</button>
+      </div>
+      <div id="kek-aset">${aset.length ? aset.map(x => `<div class="bk-row" data-kek="${escapeAttr(x.id)}" style="display:flex;justify-content:space-between;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)"><div><b>${escapeAttr(x.nama)}</b>${x.catatan ? `<div class="lbl" style="font-size:12px">${escapeAttr(x.catatan)}</div>` : ''}</div><div style="display:flex;gap:8px;align-items:center"><b>${rupiah(x.nilai)}</b><button class="bk-btn kek-del" type="button">Hapus</button></div></div>`).join('') : '<div class="bk-empty">Belum ada aset tetap.</div>'}</div>
+      <div class="bk-section-head" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>Riwayat snapshot</b>
+        <button class="bk-btn" id="kek-snap" type="button">Simpan snapshot sekarang</button>
+        <button class="bk-btn" id="kek-excel" type="button">Unduh Excel</button></div>
+      <div style="overflow-x:auto"><table class="bk-table" style="width:100%;font-size:13px"><thead><tr><th>Tanggal</th><th>Kas riil</th><th>Stok</th><th>Piutang</th><th>Aset tetap</th><th>Utang</th><th>Total</th><th>Perubahan</th></tr></thead><tbody>
+      ${rows.length ? rows.map(s => { const p = prevOf(s); const d = p ? s.total - p.total : null; return `<tr><td>${escapeAttr(s.tanggal)}</td><td>${rupiah(s.kas)}</td><td>${rupiah(s.stok)}</td><td>${rupiah(s.piutang)}</td><td>${rupiah(s.asetTetap)}</td><td>${rupiah(s.utang)}</td><td><b>${rupiah(s.total)}</b></td><td style="color:${d == null ? 'inherit' : d >= 0 ? 'var(--money-in)' : 'var(--money-out)'}">${d == null ? '-' : (d >= 0 ? '+' : '') + rupiah(d)}</td></tr>`; }).join('') : '<tr><td colspan="8" class="bk-empty">Belum ada snapshot.</td></tr>'}
+      </tbody></table></div>`;
+    const $ = id => document.getElementById(id);
+    $('kek-nama').addEventListener('input', e => kekayaanForm.nama = e.target.value);
+    $('kek-nilai').addEventListener('input', e => kekayaanForm.nilai = e.target.value);
+    $('kek-cat').addEventListener('input', e => kekayaanForm.catatan = e.target.value);
+    $('kek-add').addEventListener('click', async () => {
+      const errEl = $('kek-err'); const nama = kekayaanForm.nama.trim(); const nilai = Math.round(Number(kekayaanForm.nilai) || 0);
+      if (!nama || nilai <= 0) { errEl.style.display = 'block'; errEl.textContent = 'Isi nama aset dan nilai yang valid.'; return; }
+      const e = { id: uid(), nama, nilai, catatan: kekayaanForm.catatan.trim(), status: 'aktif', createdAt: Date.now(), createdBy: currentUser ? currentUser.email : null };
+      const ok = await window.storage.set('aset-tetap:' + e.id, JSON.stringify(e), true);
+      if (!ok) { errEl.style.display = 'block'; errEl.textContent = 'Gagal menyimpan, coba lagi.'; return; }
+      asetTetapList.push(e); kekayaanForm = { nama: '', nilai: '', catatan: '' };
+      await kekayaanSimpanSnapshot(true); renderKekayaan(true); showToast('Aset tetap ditambahkan.');
+    });
+    document.querySelectorAll('#kek-aset .kek-del').forEach(btn => btn.addEventListener('click', () => {
+      const id = btn.closest('[data-kek]').dataset.kek; const x = asetTetapList.find(a => a.id === id); if (!x) return;
+      showConfirm(`Hapus aset "${x.nama}" (${rupiah(x.nilai)})? Total kekayaan akan berkurang.`, async () => {
+        x.status = 'dihapus'; x.deletedAt = Date.now(); x.deletedBy = currentUser ? currentUser.email : null;
+        const ok = await window.storage.set('aset-tetap:' + x.id, JSON.stringify(x), true);
+        if (!ok) { x.status = 'aktif'; showToast('Gagal menghapus, coba lagi.'); return; }
+        await kekayaanSimpanSnapshot(true); renderKekayaan(true); showToast('Aset dihapus.');
+      });
+    }));
+    $('kek-snap').addEventListener('click', async () => { const ok = await kekayaanSimpanSnapshot(true); renderKekayaan(true); showToast(ok ? 'Snapshot hari ini disimpan.' : 'Gagal menyimpan snapshot.'); });
+    $('kek-excel').addEventListener('click', () => {
+      if (!window.XLSX) { showToast('Modul Excel belum siap, coba lagi sebentar.'); return; }
+      if (!snaps.length) { showToast('Belum ada snapshot.'); return; }
+      const data = snaps.map((s, i) => ({ 'Tanggal': s.tanggal, 'Kas riil': s.kas, 'Stok laptop': s.stokLaptop ?? '', 'Stok lainnya': s.stokLain ?? '', 'Nilai stok': s.stok, 'Piutang': s.piutang, 'Aset tetap': s.asetTetap, 'Utang': s.utang, 'Total kekayaan': s.total, 'Perubahan vs sebelumnya': i ? s.total - snaps[i - 1].total : '' }));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), 'Kekayaan');
+      XLSX.writeFile(wb, 'kekayaan-lapstore-' + kekDateKey() + '.xlsx');
+    });
+    if (!skipAuto) kekayaanSimpanSnapshot(false).then(saved => { if (saved && activeTab === 'kekayaan') renderKekayaan(true); });
+  }
+
   function renderBody() {
-    if ((activeTab === 'migrasi' || activeTab === 'koreksikas') && !isOwner()) {
+    if ((activeTab === 'migrasi' || activeTab === 'koreksikas' || activeTab === 'kekayaan') && !isOwner()) {
       activeTab = 'dashboard';
     }
     if (activeTab === 'dashboard') return renderDashboard();
@@ -2100,6 +2256,7 @@ window.storage = {
     if (activeTab === 'laporan') return renderLaporan();
     if (activeTab === 'aruskasmandiri') return renderArusKasMandiri();
     if (activeTab === 'koreksikas') return renderKoreksiKas();
+    if (activeTab === 'kekayaan') return renderKekayaan();
     if (activeTab === 'migrasi') return renderMigrasiData();
     if (activeTab === 'cari') return renderCari();
   }
@@ -12637,6 +12794,7 @@ window.storage = {
     ]);
     renderTabs();
     renderBody();
+    if (isOwner()) kekayaanAutoSnapshot(); // catat snapshot kekayaan harian di background (khusus Pemilik)
     checkAndOfferDraftRestore();
     runAutoBackupHarianJikaPerlu(); // jalan di background, tidak menunggu/blocking tampilan
     if (isOwner()) cekJumlahDbTxn().then(() => { if (activeTab === 'laporan') renderLaporan(); }); // cek kelengkapan data di background
