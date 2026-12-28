@@ -2063,7 +2063,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-h') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-i') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2106,7 +2106,7 @@ window.storage = {
     const last = new Date(yy, mm + 1, 0).getDate();
     return yy + '-' + String(mm + 1).padStart(2, '0') + '-' + String(Math.min(d, last)).padStart(2, '0');
   }
-  function pjmHitung(pokok, cicilan, tenor) {
+  function pjmHitung(pokok, cicilan, tenor, metode) {
     pokok = Number(pokok) || 0; cicilan = Number(cicilan) || 0; tenor = Math.round(Number(tenor) || 0);
     if (pokok <= 0 || cicilan <= 0 || tenor <= 0) return null;
     const total = cicilan * tenor, bunga = total - pokok;
@@ -2119,7 +2119,8 @@ window.storage = {
     }
     const jadwal = []; let saldo = pokok;
     for (let k = 1; k <= tenor; k++) {
-      const b = r > 0 ? saldo * r : Math.max(0, bunga) / tenor; // r=0: bunga dibagi rata
+      // Default 'flat' (margin/bunga sama tiap bulan, sistem syariah). 'anuitas' = bunga menurun dari sisa pokok.
+      const b = (metode === 'anuitas' && r > 0) ? saldo * r : Math.max(0, bunga) / tenor;
       let po = cicilan - b; if (k === tenor) po = saldo;
       saldo = Math.max(0, saldo - po);
       jadwal.push({ ke: k, bunga: Math.max(0, cicilan - po), pokok: po, saldo });
@@ -2128,7 +2129,7 @@ window.storage = {
   }
   // Status per hari ini: cicilan yang jatuh tempo sampai hari ini dianggap sudah berjalan, sisa pokok turun otomatis.
   function pjmStatus(p, hariIni) {
-    const h = pjmHitung(p.pokok, p.cicilan, p.tenor); if (!h) return null;
+    const h = pjmHitung(p.pokok, p.cicilan, p.tenor, p.metode); if (!h) return null;
     hariIni = hariIni || kekDateKey();
     let sudah = 0;
     for (let i = 0; i < h.tenor; i++) { if (pjmDueDate(p.mulai, i) <= hariIni) sudah++; else break; }
@@ -2153,7 +2154,7 @@ window.storage = {
   async function pjmBukukan(p, ke, akunBayar) {
     p.pembukuan = p.pembukuan || {};
     if (p.pembukuan[ke]) return false;
-    const h = pjmHitung(p.pokok, p.cicilan, p.tenor); if (!h) return false;
+    const h = pjmHitung(p.pokok, p.cicilan, p.tenor, p.metode); if (!h) return false;
     const u = utangList.find(x => x.id === p.gantiUtangId); if (!u) return false; // butuh catatan utang yang digantikan
     const j = h.jadwal[ke - 1]; let kas = pjmMatchKas(p, ke);
     if (!kas && akunBayar) {
@@ -2281,7 +2282,7 @@ window.storage = {
     document.querySelectorAll('[data-pjm] .pjm-book').forEach(b => b.addEventListener('click', () => {
       const p = pinjamanList.find(x => x.id === b.closest('[data-pjm]').dataset.pjm); const ke = Number(b.dataset.ke); if (!p) return;
       const akun = b.closest('td').querySelector('.pjm-akun').value;
-      const j = pjmHitung(p.pokok, p.cicilan, p.tenor).jadwal[ke - 1];
+      const j = pjmHitung(p.pokok, p.cicilan, p.tenor, p.metode).jadwal[ke - 1];
       const ada = pjmMatchKas(p, ke);
       showConfirm(`Bayar cicilan ke-${ke}? ${ada ? 'Uang keluar di Arus Kas Mandiri sudah ada, tidak dicatat ulang.' : 'Kas keluar ' + rupiah(p.cicilan) + ' dicatat dari ' + kasmAkunLabel(akun) + '.'} Bunga ${rupiah(Math.round(p.cicilan - j.pokok))} jadi beban, pokok ${rupiah(Math.round(j.pokok))} mengurangi utang.`, async () => {
         try { const ok = await pjmBukukan(p, ke, akun); renderPinjaman(); showToast(ok ? 'Cicilan dibayar dan dibukukan.' : 'Gagal membukukan (cek catatan utang yang digantikan).'); }
