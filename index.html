@@ -2063,7 +2063,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-i') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-j') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -11716,9 +11716,29 @@ window.storage = {
     document.getElementById('bk-jurnal-excel').addEventListener('click', () => downloadJurnalUmumExcel(laporanBulan));
   }
 
+  let prive2State = { pemilik: 'Ogi', nominal: '', tanggal: '', bulan: '', akun: 'ogi' };
+  function prive2Bulan() { const d = new Date(); d.setMonth(d.getMonth() - 1); return d.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }); }
   function renderNeracaHtml() {
     const n = computeNeraca();
+    if (!prive2State.tanggal) prive2State.tanggal = kekDateKey();
+    if (!prive2State.bulan) prive2State.bulan = prive2Bulan();
+    const inp = 'border:1.5px solid var(--line); border-radius:10px; padding:9px 12px; font-size:13.5px; font-family:\'Inter\',sans-serif; background:#fff; width:100%;';
     return `
+      <div class="bk-ai-box" style="margin-bottom:20px;">
+        <div class="ai-head"><div class="ai-title">Catat bagi hasil pemilik (prive)</div></div>
+        <div class="ai-body" style="margin-bottom:10px;">Satu kali isi: tercatat di <b>Riwayat modal</b> (mengurangi modal &amp; kas di Neraca) dan di <b>Arus Kas Mandiri</b> (mengurangi saldo rekening). Bukan beban, tidak mengurangi laba.</div>
+        <div class="bk-two-col" style="margin-bottom:8px;">
+          <select id="bk-prive2-pemilik" style="${inp}"><option ${prive2State.pemilik==='Ogi'?'selected':''}>Ogi</option><option ${prive2State.pemilik==='Bambang'?'selected':''}>Bambang</option></select>
+          <input id="bk-prive2-nominal" type="number" min="0" value="${escapeAttr(prive2State.nominal)}" placeholder="Nominal" style="${inp}">
+        </div>
+        <div class="bk-two-col" style="margin-bottom:8px;">
+          <input id="bk-prive2-tanggal" type="date" value="${escapeAttr(prive2State.tanggal)}" style="${inp}">
+          <select id="bk-prive2-akun" style="${inp}">${kasmAkunList().map(a => `<option value="${a.id}" ${prive2State.akun===a.id?'selected':''}>${a.label}</option>`).join('')}</select>
+        </div>
+        <div class="bk-field" style="margin-bottom:8px;"><input id="bk-prive2-bulan" value="${escapeAttr(prive2State.bulan)}" placeholder="Bagi hasil untuk bulan (mis: November 2026)" style="${inp}"></div>
+        <div id="bk-prive2-err" class="bk-err" style="display:none;"></div>
+        <button class="bk-btn accent" id="bk-prive2-save">Catat bagi hasil</button>
+      </div>
       <div class="bk-ai-box" style="margin-bottom:20px;">
         <div class="ai-head"><div class="ai-title">Riwayat modal (setoran &amp; penarikan)</div></div>
         <div class="ai-body" style="margin-bottom:10px;">Modal awal dicatat bertahap &mdash; catat tiap ada suntikan modal baru (Setoran) atau saat pemilik menarik uang dari kas usaha (Penarikan, misal untuk keperluan pribadi). Setoran menambah Kas &amp; Modal, Penarikan mengurangi keduanya. Total otomatis dijumlah dan dipakai untuk hitung laba ditahan di Neraca.</div>
@@ -11797,6 +11817,28 @@ window.storage = {
   }
   function wireNeracaEvents() {
     document.getElementById('bk-neraca-excel').addEventListener('click', downloadNeracaExcel);
+    [['pemilik', 'change'], ['nominal', 'input'], ['tanggal', 'change'], ['akun', 'change'], ['bulan', 'input']].forEach(([f, ev]) => document.getElementById('bk-prive2-' + f).addEventListener(ev, e => prive2State[f] = e.target.value));
+    document.getElementById('bk-prive2-save').addEventListener('click', async () => {
+      const errEl = document.getElementById('bk-prive2-err'), st = prive2State, nominal = Math.round(Number(st.nominal) || 0);
+      const err = m => { errEl.style.display = 'block'; errEl.textContent = m; };
+      if (nominal <= 0) return err('Isi nominal yang valid.');
+      if (!st.tanggal) return err('Pilih tanggal.');
+      if (nominal > computeKasTotal()) return err(`Penarikan melebihi saldo kas saat ini (${rupiah(computeKasTotal())}).`);
+      const kat = kasmKategori.find(k => k.jenis === 'keluar' && /prive/i.test(k.nama));
+      if (!kat) return err('Kategori "Penarikan modal (prive)" tidak ditemukan di Arus Kas Mandiri.');
+      errEl.style.display = 'none';
+      const who = currentUser ? currentUser.email : null, ket = `Bagi hasil laba ${st.bulan.trim() || '-'} - ${st.pemilik}`;
+      const mid = uid(), kid = uid(), ts = new Date(st.tanggal + 'T12:00:00').getTime();
+      const m = { id: mid, keterangan: ket, nominal, jenis: 'penarikan', createdAt: ts, createdBy: who, kasmId: kid, tipe: 'bagi-hasil-pemilik' };
+      const k = { id: kid, tanggal: st.tanggal, jenis: 'keluar', kategoriId: kat.id, kategoriNama: kat.nama, nominal, akun: st.akun, akunTujuan: '', keterangan: ket, createdAt: Date.now(), createdBy: who, modalEntryId: mid };
+      showLoadingModal('Menyimpan bagi hasil...');
+      try {
+        await saveModalEntry(m); modalEntries.push(m);
+        await kasmSaveMutasi(k); kasmMutasi.push(k);
+        prive2State = { pemilik: st.pemilik, nominal: '', tanggal: '', bulan: st.bulan, akun: st.akun };
+        closeLoadingModal(); renderLaporan(); showToast('Bagi hasil tercatat di Riwayat modal dan Arus Kas Mandiri.');
+      } catch (e) { console.error(e); closeLoadingModal(); err('Gagal menyimpan, coba lagi.'); }
+    });
     document.getElementById('bk-modal-entry-jenis').addEventListener('change', e => modalEntryFormState.jenis = e.target.value);
     document.getElementById('bk-modal-entry-ket').addEventListener('input', e => modalEntryFormState.keterangan = e.target.value);
     document.getElementById('bk-modal-entry-nominal').addEventListener('input', e => modalEntryFormState.nominal = e.target.value);
