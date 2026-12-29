@@ -684,7 +684,7 @@ window.storage = {
   let cariQuery = '';
   let txns = [];
   let riwayatFilter = 'semua';
-  let riwayatMonth = 'semua';
+  let riwayatMonth = monthKey(Date.now()); // default: bulan berjalan
   let riwayatSearchQuery = '';
   let riwayatKat = 'semua'; // sub-filter kategori kode barang di Riwayat > Penjualan
   let riwayatAccMode = 'semua'; // sub-filter ACC di Riwayat > Penjualan: semua | saja (penjualan ACC tanpa bonus) | bonus (bonus ACC dari penjualan laptop)
@@ -714,7 +714,7 @@ window.storage = {
   let closings = [];
   let transferRekening = [];
   let laporanView = 'aruskas'; // aruskas | jurnal | neraca | beban | utang | stokbulanan | rekening
-  let laporanBulan = 'semua';
+  let laporanBulan = monthKey(Date.now()); // default: bulan berjalan
   let arusKasSearchQuery = '';
   function blankBebanForm() { return { kategori: BEBAN_KATEGORI[0], kategoriCustom: '', nominal: '', keterangan: '' }; }
   let bebanFormState = blankBebanForm();
@@ -904,7 +904,7 @@ window.storage = {
   let svcFilter = 'semua';
   let svcView = 'aktif';
   const svcOpenIds = new Set(); // kartu service (Sedang berjalan) yang dropdown detailnya sedang dibuka
-  let svcRiwayatMonth = 'semua';
+  let svcRiwayatMonth = monthKey(Date.now()); // default: bulan berjalan
   let svcSearchQuery = '';
   let svcRiwayatPay = 'semua'; // semua | lunas | belum
   let svcAktifSearchQuery = '';
@@ -1151,6 +1151,7 @@ window.storage = {
   }
   function availableMonths() {
     const set = new Set(txns.map(t => monthKey(t.createdAt)));
+    set.add(monthKey(Date.now()));
     return Array.from(set).sort().reverse();
   }
 
@@ -1281,7 +1282,7 @@ window.storage = {
   let kasmKategori = [];
   let kasmMutasi = [];
   let kasmSaldoAwal = {};
-  let kasmFilterBulan = 'semua';
+  let kasmFilterBulan = monthKey(Date.now()); // default: bulan berjalan
   let kasmFilterAkun = 'semua';
   let kasmFilterKategori = 'semua';
   let kasmSearch = '';
@@ -2063,7 +2064,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v28Des-j') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v29Des-a') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -7272,6 +7273,7 @@ window.storage = {
   function svcAvailableMonths() {
     const done = services.filter(s => s.status === 'diambil');
     const set = new Set(done.map(s => svcMonthKey(svcCompletedAt(s))));
+    set.add(monthKey(Date.now()));
     return Array.from(set).sort().reverse();
   }
 
@@ -10216,6 +10218,7 @@ window.storage = {
     utangList.forEach(u => set.add(monthKey(u.createdAt)));
     utangPayments.forEach(p => set.add(monthKey(p.createdAt)));
     modalEntries.forEach(m => set.add(monthKey(m.createdAt)));
+    set.add(monthKey(Date.now()));
     return Array.from(set).sort().reverse();
   }
 
@@ -10538,7 +10541,7 @@ window.storage = {
         renderRekeningHtml()
       }</div>
     `;
-    bodyEl.querySelectorAll('.bk-filter [data-lv]').forEach(c => c.addEventListener('click', () => { laporanView = c.dataset.lv; laporanBulan = 'semua'; renderLaporan(); }));
+    bodyEl.querySelectorAll('.bk-filter [data-lv]').forEach(c => c.addEventListener('click', () => { laporanView = c.dataset.lv; laporanBulan = monthKey(Date.now()); renderLaporan(); }));
     const dlAllBtn = document.getElementById('bk-download-semua-excel');
     if (dlAllBtn) dlAllBtn.addEventListener('click', downloadLaporanExcelLengkap);
     wireLaporanEvents();
@@ -12902,7 +12905,7 @@ window.storage = {
     document.querySelectorAll('.cari-open-beban').forEach(b => b.addEventListener('click', () => {
       activeTab = 'laporan';
       laporanView = 'beban';
-      laporanBulan = 'semua';
+      laporanBulan = monthKey(Date.now());
       renderTabs(); renderBody();
     }));
     document.querySelectorAll('.cari-open-utang').forEach(b => b.addEventListener('click', () => {
