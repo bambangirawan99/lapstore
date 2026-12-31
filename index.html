@@ -640,7 +640,7 @@ window.storage = {
   function isOwner() {
     // Hanya email di OWNER_EMAILS yang Pemilik. Akun lain yang login = Admin (Kasir + Finance):
     // boleh input & edit transaksi hari yang sama, catat beban/arus kas, lihat Laba Rugi, Jurnal, Utang,
-    // Per Rekening dan Piutang. TIDAK boleh: hapus data, lihat HPP/untung per barang & nilai stok, edit stok/HPP,
+    // Per Rekening dan Piutang. Admin boleh lihat modal/HPP/nilai stok, ubah status Ready/Not Ready & Croscek Penjualan. TIDAK boleh: hapus data, lihat untung per transaksi di Riwayat, edit stok/HPP,
     // Neraca & modal, Koreksi Kas, Migrasi Data, Backup & Restore, Cek Data.
     const em = currentUser && currentUser.email ? String(currentUser.email).trim().toLowerCase() : '';
     return !!em && OWNER_EMAILS.includes(em);
@@ -671,6 +671,7 @@ window.storage = {
     { id: 'service', label: 'Service Laptop' },
     { id: 'piutang', label: 'Piutang' },
     { id: 'riwayat', label: 'Riwayat' },
+    { id: 'croscek', label: 'Croscek Penjualan' },
     { id: 'laporan', label: 'Laporan' },
     { id: 'aruskasmandiri', label: 'Arus Kas Mandiri' },
     { id: 'kekayaan', label: 'Kekayaan', ownerOnly: true },
@@ -2064,7 +2065,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v29Des-a') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v31Des-a') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2488,6 +2489,7 @@ window.storage = {
     if (activeTab === 'service') return renderService();
     if (activeTab === 'piutang') return renderPiutang();
     if (activeTab === 'riwayat') return renderRiwayat();
+    if (activeTab === 'croscek') return renderCroscek();
     if (activeTab === 'laporan') return renderLaporan();
     if (activeTab === 'aruskasmandiri') return renderArusKasMandiri();
     if (activeTab === 'koreksikas') return renderKoreksiKas();
@@ -5545,7 +5547,7 @@ window.storage = {
     const rowsHabis = rowsWithCode.filter(x => stClass(x) === 'habis').map(x => x.r);
     const rowsDisplayed = stokStatusFilter === 'ready' ? rowsReady : stokStatusFilter === 'notready' ? rowsNotReady : stokStatusFilter === 'habis' ? rowsHabis : rows;
     const adaProduksi = txns.some(t => t.type === 'produksi');
-    const showNilai = isOwner();
+    const showNilai = true; /* Admin juga boleh lihat modal, HPP & nilai stok */
     const totalNilaiView = rows.reduce((s,r) => s + (r.qty > 0 ? r.qty * hpp.getCurrentUnitCost(r.name) : 0), 0);
     // Total nilai (HPP x sisa stok) per status, supaya kelihatan berapa modal yang masih "aman" (Ready),
     // berapa yang nyangkut nunggu diservice (Not Ready), dan berapa yang sudah 0 (Terjual Habis - selalu 0).
@@ -5557,6 +5559,7 @@ window.storage = {
     const codeOfRow = new Map(rowsWithCode.map(x => [x.r.name, x.code]));
     // Barang yang sudah habis (sisa 0) tetap menampilkan HPP/unit terakhir dan total modal siklus stok terakhirnya,
     // bukan Rp0. Ini hanya tampilan: ringkasan "senilai" dan Neraca tetap hanya menghitung stok yang masih ada.
+    const modalBeliOf = r => lastPurchaseUnitPrice(r.name, Infinity);
     const unitCostOfRow = r => {
       if (r.qty > 0) return hpp.getCurrentUnitCost(r.name);
       const c = hpp.getLastCycle(r.name); return c ? c.unit : 0;
@@ -5571,6 +5574,7 @@ window.storage = {
       satuan: r => (r.unit || '').toLowerCase(),
       sisa: r => r.qty,
       status: r => (isLaptopView && getItemStatus(r.name, codeOfRow.get(r.name)) === 'notready') ? 1 : 0,
+      modal: r => modalBeliOf(r),
       hpp: r => unitCostOfRow(r),
       nilai: r => nilaiOfRow(r),
     };
@@ -5601,7 +5605,7 @@ window.storage = {
               ${thSort('satuan', 'Satuan', 'right', '8px 10px')}
               ${thSort('sisa', 'Sisa stok', 'right', '8px 10px')}
               ${isLaptopView ? thSort('status', 'Status', 'center', '8px 10px') : ''}
-              ${isOwner() ? thSort('hpp', 'HPP/unit', 'right', '8px 10px') : ''}
+              ${thSort('modal', 'Harga modal', 'right', '8px 10px')}${thSort('hpp', 'HPP/unit', 'right', '8px 10px')}
               ${showNilai ? thSort('nilai', 'Total nilai', 'right', '8px 0 8px 10px') : ''}
               ${isOwner() ? `<th style="text-align:center; padding:8px 0 8px 10px; font-size:10.5px; color:var(--ink-soft); text-transform:uppercase; letter-spacing:.03em; font-weight:700; border-bottom:1px solid var(--line);"></th>` : ''}
             </tr>
@@ -5631,12 +5635,13 @@ window.storage = {
                   : `<span style="font-family:'IBM Plex Mono',monospace; font-weight:600; ${low ? 'color:var(--money-out);' : ''}">${r.qty.toLocaleString('id-ID')}</span>`}
                 </td>
                 ${isLaptopView ? `<td style="padding:6px 10px; border-bottom:1px solid var(--line); text-align:center;">
-                  ${isOwner() ? `<select class="stok-status-select" data-name="${escapeAttr(r.name)}" data-code="${escapeAttr(code || '')}" style="border:1.5px solid ${itemStatus === 'notready' ? 'var(--accent)' : 'var(--line)'}; border-radius:8px; padding:6px 8px; font-size:12.5px; font-family:'Inter',sans-serif; background:${itemStatus === 'notready' ? 'var(--accent-bg)' : '#fff'}; color:${itemStatus === 'notready' ? 'var(--accent-ink)' : 'var(--ink)'}; font-weight:600;">
+                  ${true ? `<select class="stok-status-select" data-name="${escapeAttr(r.name)}" data-code="${escapeAttr(code || '')}" style="border:1.5px solid ${itemStatus === 'notready' ? 'var(--accent)' : 'var(--line)'}; border-radius:8px; padding:6px 8px; font-size:12.5px; font-family:'Inter',sans-serif; background:${itemStatus === 'notready' ? 'var(--accent-bg)' : '#fff'}; color:${itemStatus === 'notready' ? 'var(--accent-ink)' : 'var(--ink)'}; font-weight:600;">
                     <option value="ready" ${itemStatus === 'ready' ? 'selected' : ''}>Ready</option>
                     <option value="notready" ${itemStatus === 'notready' ? 'selected' : ''}>Not Ready</option>
                   </select>` : `<span class="bk-badge ${itemStatus === 'notready' ? 'belum' : 'lunas'}">${itemStatus === 'notready' ? 'Not Ready' : 'Ready'}</span>`}
                 </td>` : ''}
-                ${isOwner() ? `<td style="padding:9px 10px; border-bottom:1px solid var(--line); text-align:right; font-family:'IBM Plex Mono',monospace; color:var(--ink-soft);">${rupiah(unitCost)}</td>` : ''}
+                <td style="padding:9px 10px; border-bottom:1px solid var(--line); text-align:right; font-family:'IBM Plex Mono',monospace; color:var(--ink-soft);">${modalBeliOf(r) ? rupiah(modalBeliOf(r)) : '-'}</td>
+                <td style="padding:9px 10px; border-bottom:1px solid var(--line); text-align:right; font-family:'IBM Plex Mono',monospace; color:var(--ink-soft);">${rupiah(unitCost)}</td>
                 ${showNilai ? `<td style="padding:9px 0 9px 10px; border-bottom:1px solid var(--line); text-align:right; font-family:'IBM Plex Mono',monospace; font-weight:700;">${rupiah(totalNilai)}</td>` : ''}
                 ${isOwner() ? `<td style="padding:9px 0 9px 10px; border-bottom:1px solid var(--line); text-align:center; white-space:nowrap;"><div class="bk-icon-btn stok-edit-btn" data-name="${escapeAttr(r.name)}" title="Edit nama, kode, satuan, sisa stok, HPP/unit" style="display:inline-flex; margin-right:4px;">&#9998;</div><div class="bk-icon-btn danger stok-hapus-btn" data-name="${escapeAttr(r.name)}" data-qty="${r.qty}" data-unit="${escapeAttr(r.unit||'')}" title="Hapus stok (penyesuaian jadi 0)">&times;</div></td>` : ''}
               </tr>`;
@@ -9145,6 +9150,108 @@ window.storage = {
     urut.forEach((k, i) => (k.log || []).forEach(l => logRows.push({ 'No koreksi': i + 1, 'Waktu': kkWaktu(l.at), 'Aksi': l.aksi, 'Oleh': l.oleh || '', 'Catatan': l.catatan || '' })));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(logRows), 'Log');
     XLSX.writeFile(wb, 'jejak-koreksi-kas.xlsx');
+  }
+
+  // ---------- CROSCEK PENJUALAN LAPTOP ----------
+  // Harga modal terakhir (harga beli per unit) sebuah barang sebelum waktu tertentu, dari catatan pembelian.
+  function lastPurchaseUnitPrice(name, beforeTs) {
+    const k = (name || '').trim().toLowerCase(); if (!k) return 0;
+    let best = null;
+    txns.forEach(t => {
+      if (t.type !== 'pembelian' || isPenyesuaianStokTxn(t)) return;
+      const at = t.createdAt || 0; if (at > beforeTs) return;
+      (t.items || []).forEach(it => {
+        if ((it.name || '').trim().toLowerCase() !== k) return;
+        const pr = Number(it.price) || 0; if (pr <= 0) return;
+        if (!best || at >= best.at) best = { at, pr };
+      });
+    });
+    return best ? best.pr : 0;
+  }
+  let croscekMonth = monthKey(Date.now());
+  let croscekQuery = '';
+  let croscekFlag = 'semua';
+  function croscekRows() {
+    const hppAll = computeHPP(); const reg = getItemCodeRegistry(); const rows = [];
+    txns.filter(t => t.type === 'penjualan' && !isPenyesuaianStokTxn(t)).forEach(t => {
+      (t.items || []).forEach((it, idx) => {
+        if (it.bonus) return;
+        const code = (it.code || '').trim() || reg.byName[(it.name || '').trim().toLowerCase()] || '';
+        if (stokKategoriOf(code) !== 'laptop') return;
+        if (/^jasa service/i.test(it.name || '')) return;
+        if (!(Number(it.price) > 0)) return; /* barang hadiah/gratis bukan penjualan */
+        const qty = Number(it.qty) || 0, jual = qty * (Number(it.price) || 0);
+        const hpp = (hppAll.hppItemsByTxn[t.id] || [])[idx] || 0;
+        const modal = qty * lastPurchaseUnitPrice(it.name, t.createdAt || 0);
+        const rawName = String(t.customerName || '').trim();
+        const m = rawName.match(/(?:\+?62|0)8[\d\s-]{7,13}\d/);
+        const phone = String(t.customerPhone || '').trim() || (m ? m[0].replace(/[\s-]/g, '') : '');
+        const nama = (m ? rawName.replace(m[0], '') : rawName).replace(/[\s\-\/]+$/, '').trim();
+        const flags = [];
+        if (!phone) flags.push('No HP kosong');
+        if (!nama) flags.push('Nama kosong');
+        if (!modal) flags.push('Modal beli tidak ditemukan');
+        if (hpp <= 0) flags.push('HPP Rp0');
+        if (jual - hpp < 0) flags.push('Rugi (jual di bawah HPP)');
+        if (modal && hpp && Math.abs(hpp - modal) > Math.max(1000, modal * 0.001)) flags.push('HPP \u2260 modal beli (selisih ' + rupiah(hpp - modal) + ')');
+        rows.push({ t, nama, phone, merk: it.name || '', code, qty, jual, modal, hpp, untung: jual - hpp, flags, at: t.createdAt || 0 });
+      });
+    });
+    return rows.sort((a, b) => b.at - a.at);
+  }
+  function renderCroscek() {
+    const all = croscekRows();
+    const months = Array.from(new Set(all.map(r => monthKey(r.at)).concat([monthKey(Date.now())]))).sort().reverse();
+    if (croscekMonth !== 'semua' && !months.includes(croscekMonth)) croscekMonth = monthKey(Date.now());
+    const q = croscekQuery.trim().toLowerCase();
+    let list = all.filter(r => (croscekMonth === 'semua' || monthKey(r.at) === croscekMonth));
+    if (q) list = list.filter(r => (r.nama + ' ' + r.phone + ' ' + r.merk + ' ' + r.code).toLowerCase().includes(q));
+    const nMasalah = list.filter(r => r.flags.length).length;
+    if (croscekFlag === 'masalah') list = list.filter(r => r.flags.length);
+    const sum = list.reduce((a, r) => ({ jual: a.jual + r.jual, modal: a.modal + r.modal, hpp: a.hpp + r.hpp, untung: a.untung + r.untung }), { jual: 0, modal: 0, hpp: 0, untung: 0 });
+    const th = 'padding:8px 8px; font-size:11px; color:var(--ink-soft); font-weight:600; border-bottom:2px solid var(--line); white-space:nowrap; text-align:right;';
+    const td = 'padding:8px; border-bottom:1px solid var(--line); text-align:right; font-family:\'IBM Plex Mono\',monospace; font-size:12px; white-space:nowrap;';
+    const cl = v => v >= 0 ? 'var(--money-in)' : 'var(--money-out)';
+    bodyEl.innerHTML = `
+      <div class="bk-stok-note" style="margin-bottom:10px;">Croscek penjualan laptop: cocokkan nama &amp; nomor HP pembeli, merk/type, <b>modal</b> (harga beli terakhir), <b>HPP</b> (rata-rata biaya di stok, termasuk biaya produksi/service) dan <b>untung</b> (harga jual &minus; HPP). Baris bertanda merah perlu dicek.</div>
+      <div class="bk-filter" style="margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+        <select id="cc-month" style="border:1.5px solid var(--line); border-radius:8px; padding:7px 10px; font-size:13px;">
+          <option value="semua" ${croscekMonth === 'semua' ? 'selected' : ''}>Semua bulan</option>
+          ${months.map(m => `<option value="${m}" ${croscekMonth === m ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}
+        </select>
+        <input id="cc-q" value="${escapeAttr(croscekQuery)}" placeholder="Cari nama, no HP, merk/type" style="flex:1; min-width:180px; border:1.5px solid var(--line); border-radius:8px; padding:7px 10px; font-size:13px;" />
+        <div class="bk-chip ${croscekFlag === 'semua' ? 'active' : ''}" data-ccf="semua">Semua</div>
+        <div class="bk-chip ${croscekFlag === 'masalah' ? 'active' : ''}" data-ccf="masalah">Perlu dicek (${nMasalah})</div>
+        <button class="bk-btn ghost" id="cc-xls" style="padding:6px 14px; font-size:12px;">Unduh Excel</button>
+      </div>
+      <div class="bk-stats" style="margin-bottom:12px;">
+        <div class="bk-stat"><div class="lbl">Laptop terjual</div><div class="val">${list.length}</div></div>
+        <div class="bk-stat"><div class="lbl">Total modal</div><div class="val">${rupiah(sum.modal)}</div></div>
+        <div class="bk-stat"><div class="lbl">Total HPP</div><div class="val">${rupiah(sum.hpp)}</div></div>
+        <div class="bk-stat in"><div class="lbl">Total untung</div><div class="val" style="color:${cl(sum.untung)}">${rupiah(sum.untung)}</div></div>
+      </div>
+      ${list.length ? `<div style="overflow-x:auto; -webkit-overflow-scrolling:touch;"><table style="width:100%; border-collapse:collapse; min-width:980px;">
+        <thead><tr><th style="${th} text-align:left;">Tanggal</th><th style="${th} text-align:left;">Nama pembeli</th><th style="${th} text-align:left;">No HP</th><th style="${th} text-align:left;">Merk / type</th><th style="${th}">Harga jual</th><th style="${th}">Modal</th><th style="${th}">HPP</th><th style="${th}">Untung</th><th style="${th} text-align:left;">Catatan</th></tr></thead>
+        <tbody>${list.map(r => `<tr style="${r.flags.length ? 'background:rgba(220,60,60,.06);' : ''}">
+          <td style="${td} text-align:left;">${new Date(r.at).toLocaleDateString('id-ID')}</td>
+          <td style="${td} text-align:left; font-family:inherit; white-space:normal;">${escapeAttr(r.nama) || '-'}</td>
+          <td style="${td} text-align:left;">${escapeAttr(r.phone) || '-'}</td>
+          <td style="${td} text-align:left; font-family:inherit; white-space:normal; min-width:220px;">${escapeAttr(r.merk)}${r.qty > 1 ? ' x' + r.qty : ''}${r.code ? ` <span class="mono" style="font-size:10px; color:var(--accent3-ink); background:var(--accent3-bg); padding:1px 6px; border-radius:6px;">${escapeAttr(r.code)}</span>` : ''}</td>
+          <td style="${td}">${rupiah(r.jual)}</td><td style="${td}">${r.modal ? rupiah(r.modal) : '-'}</td><td style="${td}">${rupiah(r.hpp)}</td>
+          <td style="${td} font-weight:700; color:${cl(r.untung)};">${rupiah(r.untung)}</td>
+          <td style="${td} text-align:left; font-family:inherit; white-space:normal; font-size:11px; color:var(--money-out);">${r.flags.map(escapeAttr).join('<br>')}</td></tr>`).join('')}</tbody>
+      </table></div>` : '<div class="bk-empty">Tidak ada penjualan laptop pada filter ini.</div>'}`;
+    document.getElementById('cc-month').addEventListener('change', e => { croscekMonth = e.target.value; renderCroscek(); });
+    const qi = document.getElementById('cc-q');
+    qi.addEventListener('change', e => { croscekQuery = e.target.value; renderCroscek(); });
+    qi.addEventListener('keydown', e => { if (e.key === 'Enter') { croscekQuery = qi.value; renderCroscek(); } });
+    bodyEl.querySelectorAll('[data-ccf]').forEach(c => c.addEventListener('click', () => { croscekFlag = c.dataset.ccf; renderCroscek(); }));
+    document.getElementById('cc-xls').addEventListener('click', () => {
+      if (!list.length) { showToast('Tidak ada data untuk diunduh.'); return; }
+      const data = list.map(r => ({ 'Tanggal': new Date(r.at).toLocaleDateString('id-ID'), 'Nama pembeli': r.nama, 'No HP': r.phone, 'Merk/type': r.merk, 'Kode': r.code, 'Qty': r.qty, 'Harga jual': r.jual, 'Modal': r.modal, 'HPP': r.hpp, 'Untung': r.untung, 'Catatan': r.flags.join('; ') }));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), 'Croscek');
+      XLSX.writeFile(wb, 'croscek-penjualan-laptop-' + (croscekMonth === 'semua' ? 'semua' : croscekMonth) + '.xlsx');
+    });
   }
 
   function renderPiutang() {
