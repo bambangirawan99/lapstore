@@ -2065,7 +2065,7 @@ window.storage = {
   function renderTabs() {
     const visibleTabs = TABS.filter(t => !t.ownerOnly || isOwner());
     const rb = document.getElementById('bk-role-badge');
-    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v31Des-a') : ''; rb.title = rb.textContent; }
+    if (rb) { const em = (currentUser && currentUser.email) || ''; rb.textContent = em ? (em + ' \u00b7 ' + (isOwner() ? 'Pemilik' : 'Admin') + ' \u00b7 v31Des-b') : ''; rb.title = rb.textContent; }
     tabsEl.innerHTML = visibleTabs.map(t =>
       `<div class="bk-tab ${activeTab===t.id?'active':''}" data-tab="${t.id}">${t.label}</div>`
     ).join('');
@@ -2336,6 +2336,8 @@ window.storage = {
     const awal = computeKasbonAwal();
     return { keluar, masuk, awal, saldo: keluar - masuk + awal };
   }
+  /* Kasbon pemilik bersih dari Arus Kas Mandiri (keluar dikurangi pengembalian) - tidak termasuk saldo awal */
+  function computeKasbonKasm() { const k = computeKasbonPemilik(); return k.keluar - k.masuk; }
   function computeKekayaan() {
     const kas = kasmAkunList().reduce((s, a) => s + kasmSaldoAkun(a.id, 'semua', false), 0);
     const stockMap = computeStock(); const hpp = computeHPP(); const reg = getItemCodeRegistry();
@@ -9472,7 +9474,7 @@ window.storage = {
       ['ASET'],
       ['Kas', n.kas],
       ['Piutang', n.piutang],
-      ...(n.kasbonAwal ? [['Kasbon pemilik (piutang pemilik)', n.kasbonAwal]] : []),
+      ...(n.kasbonAset ? [['Kasbon pemilik (piutang pemilik)', n.kasbonAset]] : []),
       ['Persediaan (nilai stok)', n.persediaan],
       ['Total Aset', n.totalAset],
       [],
@@ -9725,7 +9727,7 @@ window.storage = {
       ['ASET'],
       ['Kas', n.kas],
       ['Piutang', n.piutang],
-      ...(n.kasbonAwal ? [['Kasbon pemilik (piutang pemilik)', n.kasbonAwal]] : []),
+      ...(n.kasbonAset ? [['Kasbon pemilik (piutang pemilik)', n.kasbonAset]] : []),
       ['Persediaan (nilai stok)', n.persediaan],
       ['Total Aset', n.totalAset],
       [],
@@ -10339,6 +10341,8 @@ window.storage = {
     utangList.forEach(u => { kas += Number(u.nominalAwal) || 0; });
     utangPayments.forEach(p => { kas -= Number(p.nominal) || 0; });
     modalEntries.forEach(m => { const amt = Number(m.nominal) || 0; kas += (m.jenis === 'penarikan' ? -amt : amt); });
+    /* Kasbon pemilik (uang keluar kategori Kasbon pemilik di Arus Kas Mandiri) sudah meninggalkan kas; jadi piutang pemilik di Neraca */
+    kas -= computeKasbonKasm();
     kas += computeKoreksiKasTotal();
     return kas;
   }
@@ -10378,13 +10382,14 @@ window.storage = {
     const kewajiban = computeKewajibanTotal();
     const modalAwalTotal = computeModalAwalTotal();
     const kasbonAwal = computeKasbonAwal();
-    const totalAset = kas + piutang + persediaan + kasbonAwal;
+    const kasbonAset = kasbonAwal + computeKasbonKasm();
+    const totalAset = kas + piutang + persediaan + kasbonAset;
     const totalModal = totalAset - kewajiban;
     const koreksiKas = computeKoreksiKasTotal();
     // Koreksi saldo kas ditampilkan terpisah di Modal, jadi TIDAK ikut menggeser laba ditahan.
     const penyPinjaman = computePenyesuaianPinjaman();
     const labaDitahan = totalModal - modalAwalTotal - koreksiKas - penyPinjaman - kasbonAwal;
-    return { kas, piutang, persediaan, kewajiban, totalAset, modalAwal: modalAwalTotal, koreksiKas, penyPinjaman, kasbonAwal, labaDitahan, totalModal };
+    return { kas, piutang, persediaan, kewajiban, totalAset, modalAwal: modalAwalTotal, koreksiKas, penyPinjaman, kasbonAwal, kasbonAset, labaDitahan, totalModal };
   }
 
   function computeArusKasForMonth(mKey) {
@@ -11871,7 +11876,7 @@ window.storage = {
       <div class="bk-section-title">Aset</div>
       <div class="bk-list-row"><div class="bk-list-left"><div class="nm">Kas</div><div class="sub">Saldo tunai riil (penjualan lunas + DP + pinjaman diterima + setoran modal &minus; pembelian &minus; beban &minus; cicilan utang &minus; penarikan modal)</div></div><div class="bk-list-amt in">${rupiah(n.kas)}</div></div>
       <div class="bk-list-row"><div class="bk-list-left"><div class="nm">Piutang</div><div class="sub">Penjualan/service yang belum lunas</div></div><div class="bk-list-amt out">${rupiah(n.piutang)}</div></div>
-      ${n.kasbonAwal ? `<div class="bk-list-row"><div class="bk-list-left"><div class="nm">Kasbon pemilik</div><div class="sub">Pinjaman pemilik ke toko (saldo awal), dipindah dari penarikan modal</div></div><div class="bk-list-amt out">${rupiah(n.kasbonAwal)}</div></div>` : ''}
+      ${n.kasbonAset ? `<div class="bk-list-row"><div class="bk-list-left"><div class="nm">Kasbon pemilik</div><div class="sub">Piutang pemilik: saldo awal (dari penarikan modal) + kasbon di Arus Kas Mandiri (${rupiah(n.kasbonAset - n.kasbonAwal)})</div></div><div class="bk-list-amt out">${rupiah(n.kasbonAset)}</div></div>` : ''}
       <div class="bk-list-row"><div class="bk-list-left"><div class="nm">Persediaan (nilai stok)</div><div class="sub">Modal yang mengendap di stok bahan/laptop/sparepart</div></div><div class="bk-list-amt">${rupiah(n.persediaan)}</div></div>
       <div class="bk-total-line"><div class="t-lbl">Total Aset</div><div class="t-val">${rupiah(n.totalAset)}</div></div>
 
